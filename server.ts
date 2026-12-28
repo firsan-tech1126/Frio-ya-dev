@@ -205,10 +205,18 @@ async function startServer() {
       cleanPath === '/api' ||
       cleanPath === '/healthz';
 
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const isHttpsRequest = req.secure || forwardedProto === 'https';
+
     // Always-on hardening headers (safe inside iframe previews)
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
+    if (isHttpsRequest && hostname !== 'localhost' && hostname !== '127.0.0.1') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 
     // Prevent indexing on previews, ops, panel, and API responses

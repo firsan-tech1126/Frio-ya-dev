@@ -22,7 +22,7 @@
           "headers": [
             { "key": "X-Content-Type-Options", "value": "nosniff" },
             { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-            { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" },
+            { "key": "Strict-Transport-Security", "value": "max-age=31536000" },
             { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" }
           ]
         }
@@ -60,7 +60,7 @@
             { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" },
             { "key": "X-Content-Type-Options", "value": "nosniff" },
             { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-            { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" },
+            { "key": "Strict-Transport-Security", "value": "max-age=31536000" },
             { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" },
             { "key": "Content-Security-Policy", "value": "default-src 'self' https://frioya.ai.studio https://*.frioya.ai.studio https://*.run.app; script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.run.app https://frioya.ai.studio https://*.frioya.ai.studio; frame-ancestors 'none';" }
           ]
@@ -99,7 +99,7 @@
             { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" },
             { "key": "X-Content-Type-Options", "value": "nosniff" },
             { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
-            { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" },
+            { "key": "Strict-Transport-Security", "value": "max-age=31536000" },
             { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" },
             { "key": "Content-Security-Policy", "value": "default-src 'self' https://frioya.ai.studio https://*.frioya.ai.studio https://*.run.app; script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.run.app https://frioya.ai.studio https://*.frioya.ai.studio; frame-ancestors 'none';" }
           ]

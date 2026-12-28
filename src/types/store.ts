@@ -28,6 +28,11 @@ export interface Zone {
   pointOfSale: string;
 }
 
+export interface ComboComponentSpec {
+  productId: string;
+  unitsPerCombo: number;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -46,6 +51,9 @@ export interface Product {
   lowStockUnits?: number;
   crossSell?: boolean;
   sku: string;
+  tenantId?: string;
+  depositPerUnitCOP?: number;
+  comboComponents?: ComboComponentSpec[];
 }
 
 export interface CartItem {
@@ -78,6 +86,7 @@ export interface Order {
   items: OrderItemSnapshot[];
   subtotal: number;
   returnableSavings: number;
+  returnableDepositTotalCOP?: number;
   emptyBottlesTotal: number;
   deliveryFee: number;
   total: number;
@@ -87,6 +96,20 @@ export interface Order {
   pointOfSale: string;
   courierName: string;
   statusUpdatedAt: string;
+  tenantId?: string;
+}
+
+export interface KardexEntry {
+  id: string;
+  ts: string;
+  sku: string;
+  productId?: string;
+  productName: string;
+  orderId?: string;
+  delta: number;
+  reason: string;
+  actor: string;
+  tenantId?: string;
 }
 
 export type ToastTone = 'electric' | 'mint' | 'ice' | 'coral';

@@ -16,8 +16,33 @@ import {
 } from 'firebase/firestore';
 import { DEFAULT_TENANT_ID } from '../config/tenant';
 import { OperationType, db, handleFirestoreError } from '../firebase';
-import type { CartItem, Order, OrderItemSnapshot, OrderStatus, Product } from '../types/store';
+import type {
+  CartItem,
+  KardexEntry,
+  Order,
+  OrderItemSnapshot,
+  OrderStatus,
+  Product,
+} from '../types/store';
+import {
+  computeAtomicOrderDeductions,
+  type ComboComponentSpec,
+  type InventorySkuState,
+} from '../utils/atomicInventory';
 import { deriveReleaseChannel, makeReleaseId, type ReleaseEntry } from '../utils/versioning';
+
+const UNTRACKED_STOCK_SENTINEL = 999_999;
+
+export interface AtomicOrderResult {
+  orderId: string;
+  subtotal: number;
+  returnableSavings: number;
+  returnableDepositTotalCOP: number;
+  emptyBottlesTotal: number;
+  deliveryFee: number;
+  total: number;
+  kardexEntries: KardexEntry[];
+}
 
 // Constants synchronized verbatim with firebase-blueprint.json
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -368,6 +393,10 @@ export async function fetchOrdersFromFirestore(
         items,
         subtotal: Number(data.subtotal ?? 0),
         returnableSavings: Number(data.returnableSavings ?? 0),
+        returnableDepositTotalCOP:
+          typeof data.returnableDepositTotalCOP === 'number'
+            ? data.returnableDepositTotalCOP
+            : undefined,
         emptyBottlesTotal: Number(data.emptyBottlesTotal ?? 0),
         deliveryFee: Number(data.deliveryFee ?? 0),
         total: Number(data.total ?? 0),
@@ -376,6 +405,7 @@ export async function fetchOrdersFromFirestore(
         status: data.status as OrderStatus,
         pointOfSale: String(data.pointOfSale ?? ''),
         courierName: String(data.courierName ?? ''),
+        tenantId: typeof data.tenantId === 'string' ? data.tenantId : undefined,
       });
     }
 
@@ -472,31 +502,139 @@ export async function createOrderAtomicInFirestore(
   uid: string,
   order: Order,
   cartToClear: CartItem[]
-): Promise<void> {
+): Promise<AtomicOrderResult> {
   const safeUid = sanitizeId(uid, MAX_UID_LEN);
   const safeOrderId = sanitizeId(order.id);
   const orderPath = `orders/${safeOrderId}`;
+  const deliveryFee = Math.max(0, Math.min(50_000, Math.round(order.deliveryFee)));
+
   try {
-    await runTransaction(db, async (tx) => {
+    return await runTransaction(db, async (tx) => {
+      // 1) Read all primary products referenced in the order
+      const productDocs = new Map<string, Record<string, unknown>>();
+      const trackedFlags = new Map<string, boolean>();
+      const comboIdsToRead = new Set<string>();
+
       for (const item of order.items) {
-        const productRef = doc(db, 'products', sanitizeId(item.productId));
-        const snap = await tx.get(productRef);
-        if (!snap.exists()) {
-          throw new Error(`Producto no disponible: ${item.name}`);
-        }
-        const data = snap.data() as Record<string, unknown>;
-        if (!data.inStock) {
-          throw new Error(`Sin stock en este momento: ${item.name}`);
-        }
-        if (typeof data.lowStockUnits === 'number' && data.lowStockUnits < item.quantity) {
-          throw new Error(`Stock insuficiente para ${item.name}`);
+        const safeProdId = sanitizeId(item.productId);
+        if (!productDocs.has(safeProdId)) {
+          const snap = await tx.get(doc(db, 'products', safeProdId));
+          if (!snap.exists()) {
+            throw new Error(`Producto no disponible: ${item.name}`);
+          }
+          const data = snap.data() as Record<string, unknown>;
+          productDocs.set(safeProdId, data);
+          trackedFlags.set(safeProdId, typeof data.lowStockUnits === 'number');
+
+          const comps = Array.isArray(data.comboComponents)
+            ? (data.comboComponents as ComboComponentSpec[])
+            : [];
+          for (const comp of comps) {
+            const safeCompId = sanitizeId(comp.productId);
+            if (!productDocs.has(safeCompId)) {
+              comboIdsToRead.add(safeCompId);
+            }
+          }
         }
       }
 
+      // 2) Read combo component products (if any) before computing deductions
+      for (const compId of comboIdsToRead) {
+        const snap = await tx.get(doc(db, 'products', compId));
+        if (!snap.exists()) {
+          throw new Error(`Componente de combo no disponible: ${compId}`);
+        }
+        const data = snap.data() as Record<string, unknown>;
+        productDocs.set(compId, data);
+        trackedFlags.set(compId, typeof data.lowStockUnits === 'number');
+      }
+
+      // 3) Build inventory snapshot for computeAtomicOrderDeductions
+      const inventory: InventorySkuState[] = [];
+      for (const [productId, data] of productDocs.entries()) {
+        const isTracked = trackedFlags.get(productId) === true;
+        inventory.push({
+          productId,
+          inStock: Boolean(data.inStock),
+          availableUnits: isTracked
+            ? Math.max(0, Math.floor(Number(data.lowStockUnits)))
+            : UNTRACKED_STOCK_SENTINEL,
+          depositPerUnitCOP:
+            typeof data.depositPerUnitCOP === 'number'
+              ? Math.max(0, Math.round(data.depositPerUnitCOP))
+              : 0,
+          comboComponents: Array.isArray(data.comboComponents)
+            ? (data.comboComponents as ComboComponentSpec[])
+            : undefined,
+        });
+      }
+
+      const deductionResult = computeAtomicOrderDeductions(
+        inventory,
+        order.items.map((item) => ({
+          productId: sanitizeId(item.productId),
+          quantity: Math.max(1, Math.min(99, Math.round(item.quantity))),
+          withReturnable: Boolean(item.withReturnable),
+        }))
+      );
+
+      if (!deductionResult.ok) {
+        throw new Error(
+          `No se pudo reservar inventario (${deductionResult.errorCode ?? 'ERROR'}): ${deductionResult.errorProductId ?? ''}`.trim()
+        );
+      }
+
+      // 4) Recompute authoritative totals from Firestore product documents
+      let serverSubtotal = 0;
+      let serverReturnableSavings = 0;
+      let serverEmptyBottlesTotal = 0;
+      const verifiedItems: OrderItemSnapshot[] = order.items.map((item) => {
+        const safeProdId = sanitizeId(item.productId);
+        const data = productDocs.get(safeProdId)!;
+        const qty = Math.max(1, Math.min(99, Math.round(item.quantity)));
+        const basePrice = Math.max(0, Math.round(Number(data.price) || 0));
+        const isReturnable = Boolean(data.isReturnable);
+        const discount = isReturnable
+          ? Math.max(0, Math.round(Number(data.returnableDiscount) || 0))
+          : 0;
+        const applyReturnable = isReturnable && Boolean(item.withReturnable);
+        const effectiveUnitPrice = applyReturnable
+          ? Math.max(0, basePrice - discount)
+          : basePrice;
+        const emptyBottles = applyReturnable
+          ? qty * Math.max(0, Math.round(Number(data.emptyBottlesPerUnit) || 0))
+          : 0;
+
+        serverSubtotal += effectiveUnitPrice * qty;
+        serverReturnableSavings += applyReturnable ? discount * qty : 0;
+        serverEmptyBottlesTotal += emptyBottles;
+
+        return {
+          productId: safeProdId,
+          name: clampText(String(data.name ?? item.name), MAX_PRODUCT_NAME_LEN),
+          presentation: clampText(
+            String(data.presentation ?? item.presentation),
+            MAX_PRESENTATION_LEN
+          ),
+          quantity: qty,
+          unitPrice: effectiveUnitPrice,
+          withReturnable: applyReturnable,
+          emptyBottles,
+        };
+      });
+
+      const returnableDepositTotalCOP = Math.max(
+        0,
+        Math.round(deductionResult.returnableDepositTotalCOP)
+      );
+      const serverTotal = serverSubtotal + deliveryFee + returnableDepositTotalCOP;
+
+      // 5) Write Order document
       const orderRef = doc(db, 'orders', safeOrderId);
       const payload: Record<string, unknown> = {
         id: safeOrderId,
         ownerId: safeUid,
+        tenantId: DEFAULT_TENANT_ID,
         customerName: clampText(order.customerName, MAX_NAME_LEN),
         phone: clampText(order.phone, MAX_PHONE_LEN),
         zoneId: sanitizeId(order.zoneId),
@@ -504,11 +642,12 @@ export async function createOrderAtomicInFirestore(
         address: clampText(order.address, MAX_ADDRESS_LEN),
         reference: clampText(order.reference, MAX_REF_LEN),
         paymentMethod: order.paymentMethod,
-        subtotal: Math.max(0, Math.round(order.subtotal)),
-        returnableSavings: Math.max(0, Math.round(order.returnableSavings)),
-        emptyBottlesTotal: Math.max(0, Math.round(order.emptyBottlesTotal)),
-        deliveryFee: Math.max(0, Math.round(order.deliveryFee)),
-        total: Math.max(0, Math.round(order.subtotal)) + Math.max(0, Math.round(order.deliveryFee)),
+        subtotal: serverSubtotal,
+        returnableSavings: serverReturnableSavings,
+        returnableDepositTotalCOP,
+        emptyBottlesTotal: serverEmptyBottlesTotal,
+        deliveryFee,
+        total: serverTotal,
         etaLabel: clampText(order.etaLabel, MAX_ETA_LEN),
         estimatedMinutes: Math.max(5, Math.min(180, Math.round(order.estimatedMinutes))),
         status: 'recibido',
@@ -518,27 +657,77 @@ export async function createOrderAtomicInFirestore(
         statusUpdatedAt: serverTimestamp(),
       };
       if (typeof order.changeFor === 'number' && Number.isFinite(order.changeFor)) {
-        payload.changeFor = Math.max(0, Math.min(10000000, Math.round(order.changeFor)));
+        payload.changeFor = Math.max(0, Math.min(10_000_000, Math.round(order.changeFor)));
       }
       tx.set(orderRef, payload);
 
-      order.items.forEach((item, index) => {
+      // 6) Write verified Order items
+      verifiedItems.forEach((item, index) => {
         const itemRef = doc(db, 'orders', safeOrderId, 'items', `item-${index + 1}`);
         tx.set(itemRef, {
-          productId: sanitizeId(item.productId),
-          name: clampText(item.name, MAX_PRODUCT_NAME_LEN),
-          presentation: clampText(item.presentation, MAX_PRESENTATION_LEN),
-          quantity: Math.max(1, Math.min(99, Math.round(item.quantity))),
-          unitPrice: Math.max(0, Math.min(5000000, Math.round(item.unitPrice))),
-          withReturnable: Boolean(item.withReturnable),
-          emptyBottles: Math.max(0, Math.min(1000, Math.round(item.emptyBottles))),
+          productId: item.productId,
+          name: item.name,
+          presentation: item.presentation,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          withReturnable: item.withReturnable,
+          emptyBottles: item.emptyBottles,
         });
       });
 
+      // 7) Deduct tracked SKUs & write immutable Kardex entries
+      const nowIso = new Date().toISOString();
+      const kardexEntries: KardexEntry[] = [];
+      for (const [productId, qtyDeducted] of Object.entries(deductionResult.deductions)) {
+        const data = productDocs.get(productId)!;
+        const isTracked = trackedFlags.get(productId) === true;
+
+        if (isTracked) {
+          const nextUnits = Math.max(0, deductionResult.updatedUnits[productId] ?? 0);
+          tx.update(doc(db, 'products', productId), {
+            lowStockUnits: nextUnits,
+            inStock: nextUnits > 0,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const safeKardexId = sanitizeId(`kdx-${safeOrderId}-${productId}`, 128);
+        const entry: KardexEntry = {
+          id: safeKardexId,
+          ts: nowIso,
+          sku: clampText(String(data.sku ?? productId), 40),
+          productId,
+          productName: clampText(String(data.name ?? productId), MAX_PRODUCT_NAME_LEN),
+          orderId: safeOrderId,
+          delta: -Math.abs(Math.round(qtyDeducted)),
+          reason: `Venta pedido ${safeOrderId}`,
+          actor: safeUid,
+          tenantId: DEFAULT_TENANT_ID,
+        };
+        kardexEntries.push(entry);
+
+        tx.set(doc(db, 'kardex', safeKardexId), {
+          ...entry,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      // 8) Clear cart items atomically
       for (const cartEntry of cartToClear) {
         const cartDocId = getCartItemDocId(cartEntry.productId, cartEntry.withReturnable);
         tx.delete(doc(db, 'users', safeUid, 'cart', cartDocId));
       }
+
+      return {
+        orderId: safeOrderId,
+        subtotal: serverSubtotal,
+        returnableSavings: serverReturnableSavings,
+        returnableDepositTotalCOP,
+        emptyBottlesTotal: serverEmptyBottlesTotal,
+        deliveryFee,
+        total: serverTotal,
+        kardexEntries,
+      };
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, orderPath);

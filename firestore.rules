@@ -55,6 +55,8 @@ service cloud.firestore {
         (!('lowStockUnits' in data) || (data.lowStockUnits is number && data.lowStockUnits >= 0 && data.lowStockUnits <= 10000)) &&
         (!('crossSell' in data) || data.crossSell is bool) &&
         (!('tenantId' in data) || data.tenantId == 'frioya-baq') &&
+        (!('depositPerUnitCOP' in data) || (data.depositPerUnitCOP is number && data.depositPerUnitCOP >= 0 && data.depositPerUnitCOP <= 1000000)) &&
+        (!('comboComponents' in data) || (data.comboComponents is list && data.comboComponents.size() <= 20)) &&
         data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 && data.sku.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.updatedAt is timestamp;
     }
@@ -68,7 +70,7 @@ service cloud.firestore {
         'id', 'name', 'presentation', 'category', 'price', 'description',
         'image', 'isCold', 'coldTemp', 'isReturnable', 'returnableDiscount',
         'emptyBottlesPerUnit', 'inStock', 'isStar', 'lowStockUnits',
-        'crossSell', 'tenantId', 'sku', 'updatedAt'
+        'crossSell', 'tenantId', 'depositPerUnitCOP', 'comboComponents', 'sku', 'updatedAt'
       ]);
     }
 
@@ -127,10 +129,11 @@ service cloud.firestore {
         (!('changeFor' in data) || (data.changeFor is number && data.changeFor >= 0 && data.changeFor <= 10000000)) &&
         data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 50000000 &&
         data.returnableSavings is number && data.returnableSavings >= 0 && data.returnableSavings <= 10000000 &&
+        (!('returnableDepositTotalCOP' in data) || (data.returnableDepositTotalCOP is number && data.returnableDepositTotalCOP >= 0 && data.returnableDepositTotalCOP <= 10000000)) &&
         data.emptyBottlesTotal is number && data.emptyBottlesTotal >= 0 && data.emptyBottlesTotal <= 1000 &&
         data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 50000 &&
-        data.total is number && data.total >= 0 && data.total <= 50050000 &&
-        data.total == data.subtotal + data.deliveryFee &&
+        data.total is number && data.total >= 0 && data.total <= 60050000 &&
+        data.total == data.subtotal + data.deliveryFee + (('returnableDepositTotalCOP' in data) ? data.returnableDepositTotalCOP : 0) &&
         data.etaLabel is string && data.etaLabel.size() >= 1 && data.etaLabel.size() <= 40 &&
         data.estimatedMinutes is number && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 180 &&
         data.status in ['recibido', 'alistando', 'en_camino', 'entregado'] &&
@@ -151,7 +154,7 @@ service cloud.firestore {
       ]) && data.keys().hasOnly([
         'id', 'ownerId', 'customerName', 'phone', 'zoneId', 'zoneName',
         'address', 'reference', 'paymentMethod', 'changeFor', 'subtotal',
-        'returnableSavings', 'emptyBottlesTotal', 'deliveryFee', 'total',
+        'returnableSavings', 'returnableDepositTotalCOP', 'emptyBottlesTotal', 'deliveryFee', 'total',
         'etaLabel', 'estimatedMinutes', 'status', 'pointOfSale',
         'courierName', 'tenantId', 'createdAt', 'statusUpdatedAt'
       ]);
@@ -197,15 +200,26 @@ service cloud.firestore {
         incoming().id == productId &&
         incoming().updatedAt == request.time;
       allow update: if isValidProduct(incoming()) &&
-        isAdmin() &&
         isValidId(productId) &&
         incoming().id == existing().id &&
         incoming().updatedAt == request.time &&
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['inStock', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['price', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'updatedAt']) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'presentation', 'description', 'image', 'price', 'inStock', 'coldTemp', 'lowStockUnits', 'updatedAt'])
+          (
+            isAdmin() && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['inStock', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['price', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'presentation', 'description', 'image', 'price', 'inStock', 'coldTemp', 'lowStockUnits', 'updatedAt'])
+            )
+          ) ||
+          (
+            isVerifiedUser() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lowStockUnits', 'inStock', 'updatedAt']) &&
+            ('lowStockUnits' in existing()) &&
+            incoming().lowStockUnits < existing().lowStockUnits &&
+            incoming().lowStockUnits >= 0 &&
+            incoming().inStock == (incoming().lowStockUnits > 0)
+          )
         );
       allow delete: if isAdmin() && isValidId(productId);
     }
@@ -355,6 +369,37 @@ service cloud.firestore {
         incoming().id == releaseId &&
         incoming().createdAt == request.time;
       allow delete: if false;
+    }
+
+    // --- Collection: /kardex/{entryId} (Immutable inventory ledger) ---
+    function isValidKardexEntry(data) {
+      return data.keys().hasAll(['id', 'ts', 'sku', 'productId', 'productName', 'orderId', 'delta', 'reason', 'actor', 'tenantId', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'ts', 'sku', 'productId', 'productName', 'orderId', 'delta', 'reason', 'actor', 'tenantId', 'createdAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ts is string && data.ts.size() >= 10 && data.ts.size() <= 40 &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 &&
+        data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 64 && data.productId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120 &&
+        data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 64 && data.orderId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.delta is number && data.delta != 0 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160 &&
+        data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 128 &&
+        data.tenantId == 'frioya-baq' &&
+        data.createdAt is timestamp;
+    }
+
+    match /kardex/{entryId} {
+      allow get, list: if isAdmin() && resource.data.tenantId == 'frioya-baq';
+      allow create: if isVerifiedUser() &&
+        isValidId(entryId) &&
+        isValidKardexEntry(incoming()) &&
+        incoming().id == entryId &&
+        incoming().actor == request.auth.uid &&
+        incoming().delta < 0 &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+        getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.ownerId == request.auth.uid;
+      allow update, delete: if false;
     }
   }
 }

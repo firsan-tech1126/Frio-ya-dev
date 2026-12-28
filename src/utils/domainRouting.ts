@@ -4,14 +4,12 @@ export type AppSurface = 'storefront' | 'admin' | 'panel';
 
 const ADMIN_HOSTS = new Set([
   `admin.${PRIMARY_DOMAIN}`,
-  `www.admin.${PRIMARY_DOMAIN}`,
   'admin.localhost',
   'admin.127.0.0.1',
 ]);
 
 const PANEL_HOSTS = new Set([
   `panel.${PRIMARY_DOMAIN}`,
-  `www.panel.${PRIMARY_DOMAIN}`,
   'panel.localhost',
 ]);
 

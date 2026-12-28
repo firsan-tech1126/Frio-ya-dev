@@ -8,7 +8,7 @@ import {
   INITIAL_PRODUCTS,
 } from '../data/catalog';
 import {
-  createOrderInFirestore,
+  createOrderAtomicInFirestore,
   ensureAndLoadUserState,
   fetchOrdersFromFirestore,
   fetchProductsFromFirestore,
@@ -523,11 +523,42 @@ export function useStoreState() {
       }));
 
       if (remoteActive && currentUid) {
-        void createOrderInFirestore(currentUid, newOrder, cartSnapshot).catch(() => {});
-        void saveUserPreferences(currentUid, {
-          activeOrderId: newOrder.id,
-          savedAddress: payload.address.trim(),
-        }).catch(() => {});
+        void createOrderAtomicInFirestore(currentUid, newOrder, cartSnapshot)
+          .then((result) => {
+            setState((prev) => ({
+              ...prev,
+              orders: prev.orders.map((o) =>
+                o.id === result.orderId
+                  ? {
+                      ...o,
+                      subtotal: result.subtotal,
+                      returnableSavings: result.returnableSavings,
+                      returnableDepositTotalCOP: result.returnableDepositTotalCOP,
+                      emptyBottlesTotal: result.emptyBottlesTotal,
+                      total: result.total,
+                    }
+                  : o
+              ),
+            }));
+            void saveUserPreferences(currentUid, {
+              activeOrderId: newOrder.id,
+              savedAddress: payload.address.trim(),
+            }).catch(() => {});
+          })
+          .catch((err) => {
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : 'No pudimos confirmar el stock de tu pedido. Intenta nuevamente.';
+            setState((prev) => ({
+              ...prev,
+              orders: prev.orders.filter((o) => o.id !== newOrder.id),
+              cart: prev.cart.length === 0 ? cartSnapshot : prev.cart,
+              activeOrderId:
+                prev.activeOrderId === newOrder.id ? null : prev.activeOrderId,
+            }));
+            showToast(msg, 'coral');
+          });
       }
 
       showToast(`Pedido ${newOrder.id} confirmado · Alistando frío`, 'mint');

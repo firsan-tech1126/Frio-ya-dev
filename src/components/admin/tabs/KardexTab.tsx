@@ -3,15 +3,9 @@ import { Recycle, ScrollText } from 'lucide-react';
 import { formatCOP, formatClockTime } from '../../../utils/format';
 import { calculateReturnableBalance } from '../../../utils/qcommerceMath';
 
-export interface KardexEntry {
-  id: string;
-  ts: string;
-  sku: string;
-  productName: string;
-  delta: number;
-  reason: string;
-  actor: string;
-}
+import type { KardexEntry } from '../../../types/store';
+
+export type { KardexEntry };
 
 interface KardexTabProps {
   entries: KardexEntry[];
