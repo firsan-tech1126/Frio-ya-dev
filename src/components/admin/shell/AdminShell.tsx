@@ -9,9 +9,11 @@ import {
   X,
 } from 'lucide-react';
 import { BRAND_NAME, DEFAULT_TENANT_ID } from '../../../config/tenant';
+import { BUILD_VERSION_INFO } from '../../../generated/versionInfo';
 import type { CrmCustomerRecord } from '../../../microkernel/crmPlugin';
 import type { Order, Product } from '../../../types/store';
 import { ROLE_META, type AdminRole } from '../../../utils/rbac';
+import { getChannelShortTag } from '../../../utils/versioning';
 import { AdminBottomNav } from './AdminBottomNav';
 import {
   CONTEXT_LIST_TABS,
@@ -108,8 +110,13 @@ export const AdminShell: React.FC<AdminShellProps> = ({
               <div className="text-sm font-extrabold tracking-tight">
                 {BRAND_NAME} <span className="text-teal-500 dark:text-[#30e9d4]">Ops</span>
               </div>
-              <div className="text-[10px] font-mono text-zinc-500 dark:text-[#a0a0a7] truncate">
-                {DEFAULT_TENANT_ID}
+              <div className="flex items-center gap-1.5 text-[10px] font-mono text-zinc-500 dark:text-[#a0a0a7] truncate">
+                <span className="truncate">{DEFAULT_TENANT_ID}</span>
+                <span className="text-zinc-400">·</span>
+                <span className="shrink-0">v{BUILD_VERSION_INFO.version}</span>
+                <span className="rounded bg-amber-500/15 px-1 py-0.2 text-[9px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
+                  {getChannelShortTag(BUILD_VERSION_INFO.channel)}
+                </span>
               </div>
             </div>
           )}
@@ -225,6 +232,12 @@ export const AdminShell: React.FC<AdminShellProps> = ({
             <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-[#a0a0a7]">
               <span className={`h-1.5 w-1.5 rounded-full ${syncMeta.dot}`} />
               {syncMeta.label}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-zinc-600 dark:text-zinc-300 shrink-0">
+              <span>v{BUILD_VERSION_INFO.version}</span>
+              <span className="font-bold text-teal-600 dark:text-[#30e9d4]">
+                {getChannelShortTag(BUILD_VERSION_INFO.channel)}
+              </span>
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">

@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Activity, CheckCircle2, RefreshCw, ShieldCheck, XCircle } from 'lucide-react';
+import { DEFAULT_TENANT_ID } from '../../config/tenant';
+import { useFirebase } from '../../contexts/FirebaseContext';
 import { getAppCheckClientStatus } from '../../utils/firebaseAppCheckHelper';
 
 interface ProbeResult {
@@ -12,9 +14,15 @@ interface ProbeResult {
   detail: string;
 }
 
-const PROBE_TARGETS: { endpoint: string; method: 'GET' | 'POST'; body?: string }[] = [
+const PROBE_TARGETS: {
+  endpoint: string;
+  method: 'GET' | 'POST';
+  authRequired?: boolean;
+  body?: string;
+}[] = [
   { endpoint: '/healthz', method: 'GET' },
-  { endpoint: '/api/diagnostics', method: 'GET' },
+  { endpoint: '/version.json', method: 'GET' },
+  { endpoint: '/api/diagnostics', method: 'GET', authRequired: true },
   {
     endpoint: '/api/recaptcha/assessment',
     method: 'POST',
@@ -23,20 +31,30 @@ const PROBE_TARGETS: { endpoint: string; method: 'GET' | 'POST'; body?: string }
 ];
 
 export const ServerDiagnosticsTab: React.FC = () => {
+  const { user } = useFirebase();
   const [results, setResults] = useState<ProbeResult[]>([]);
   const [running, setRunning] = useState(false);
   const appCheck = getAppCheckClientStatus();
 
   const runProbes = async () => {
     setRunning(true);
+    const idToken = user ? await user.getIdToken().catch(() => '') : '';
     const next: ProbeResult[] = [];
     for (const target of PROBE_TARGETS) {
       const start = performance.now();
+      const headers: Record<string, string> = {};
+      if (target.body) headers['Content-Type'] = 'application/json';
+      if (target.authRequired && idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+        headers['X-FrioYa-Tenant'] = DEFAULT_TENANT_ID;
+      }
+
       try {
         const res = await fetch(target.endpoint, {
           method: target.method,
-          headers: target.body ? { 'Content-Type': 'application/json' } : undefined,
+          headers,
           body: target.body,
+          cache: 'no-store',
         });
         const latencyMs = Math.round(performance.now() - start);
         const contentType = res.headers.get('content-type') ?? '';
@@ -44,16 +62,20 @@ export const ServerDiagnosticsTab: React.FC = () => {
         const htmlTrap =
           contentType.includes('text/html') || text.trim().toLowerCase().startsWith('<!doctype');
 
+        const isExpectedFailClosed =
+          (target.endpoint.includes('recaptcha') && res.status === 503) ||
+          (target.authRequired && (res.status === 401 || res.status === 503));
+
         next.push({
           endpoint: target.endpoint,
           method: target.method,
           status: res.status,
-          ok: !htmlTrap && (res.status < 500 || (target.endpoint.includes('recaptcha') && res.status === 503)),
+          ok: !htmlTrap && (res.status < 400 || Boolean(isExpectedFailClosed)),
           htmlTrap,
           latencyMs,
           detail: htmlTrap
             ? 'Alerta: rewrite SPA devolvió HTML en lugar de JSON.'
-            : text.slice(0, 140),
+            : text.slice(0, 220),
         });
       } catch {
         next.push({
@@ -77,7 +99,7 @@ export const ServerDiagnosticsTab: React.FC = () => {
         <div>
           <h1 className="text-xl font-black tracking-tight">Salud de Servidor & API</h1>
           <p className="text-xs text-zinc-500 dark:text-[#a0a0a7] mt-0.5">
-            Sondas en vivo a /healthz, /api/diagnostics y validación fail-closed de reCAPTCHA/App Check.
+            /healthz público mínimo · /version.json sin caché · /api/diagnostics protegido con <code>requireStrictAdmin</code>.
           </p>
         </div>
         <button

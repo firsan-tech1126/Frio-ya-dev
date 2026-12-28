@@ -32,6 +32,9 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
+    function isFrioyaTenantOrLegacy(data) {
+      return !('tenantId' in data) || data.tenantId == 'frioya-baq';
+    }
 
     // --- Validation Blueprints (synchronized with firebase-blueprint.json) ---
     function isValidProduct(data) {
@@ -51,6 +54,7 @@ service cloud.firestore {
         (!('isStar' in data) || data.isStar is bool) &&
         (!('lowStockUnits' in data) || (data.lowStockUnits is number && data.lowStockUnits >= 0 && data.lowStockUnits <= 10000)) &&
         (!('crossSell' in data) || data.crossSell is bool) &&
+        (!('tenantId' in data) || data.tenantId == 'frioya-baq') &&
         data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 && data.sku.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.updatedAt is timestamp;
     }
@@ -64,7 +68,7 @@ service cloud.firestore {
         'id', 'name', 'presentation', 'category', 'price', 'description',
         'image', 'isCold', 'coldTemp', 'isReturnable', 'returnableDiscount',
         'emptyBottlesPerUnit', 'inStock', 'isStar', 'lowStockUnits',
-        'crossSell', 'sku', 'updatedAt'
+        'crossSell', 'tenantId', 'sku', 'updatedAt'
       ]);
     }
 
@@ -75,13 +79,14 @@ service cloud.firestore {
         data.ageVerified is bool &&
         data.selectedZoneId is string && data.selectedZoneId.size() >= 1 && data.selectedZoneId.size() <= 64 && data.selectedZoneId.matches('^[a-zA-Z0-9_\\-]+$') &&
         (!('activeOrderId' in data) || (data.activeOrderId is string && data.activeOrderId.size() <= 64 && data.activeOrderId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        (!('tenantId' in data) || data.tenantId == 'frioya-baq') &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
     function hasValidUserProfileCreateKeys(data) {
       return data.keys().hasAll(['uid', 'displayName', 'ageVerified', 'selectedZoneId', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'ageVerified', 'selectedZoneId', 'activeOrderId', 'createdAt', 'updatedAt']);
+        data.keys().hasOnly(['uid', 'displayName', 'ageVerified', 'selectedZoneId', 'activeOrderId', 'tenantId', 'createdAt', 'updatedAt']);
     }
 
     function isValidUserPrivateInfo(data) {
@@ -131,6 +136,7 @@ service cloud.firestore {
         data.status in ['recibido', 'alistando', 'en_camino', 'entregado'] &&
         data.pointOfSale is string && data.pointOfSale.size() >= 1 && data.pointOfSale.size() <= 80 &&
         data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 80 &&
+        (!('tenantId' in data) || data.tenantId == 'frioya-baq') &&
         data.createdAt is timestamp &&
         data.statusUpdatedAt is timestamp;
     }
@@ -147,7 +153,7 @@ service cloud.firestore {
         'address', 'reference', 'paymentMethod', 'changeFor', 'subtotal',
         'returnableSavings', 'emptyBottlesTotal', 'deliveryFee', 'total',
         'etaLabel', 'estimatedMinutes', 'status', 'pointOfSale',
-        'courierName', 'createdAt', 'statusUpdatedAt'
+        'courierName', 'tenantId', 'createdAt', 'statusUpdatedAt'
       ]);
     }
 
@@ -180,7 +186,9 @@ service cloud.firestore {
 
     // --- Collection: /products/{productId} (Public non-PII catalog) ---
     match /products/{productId} {
-      allow get: if isValidId(productId);
+      allow get: if isValidId(productId) && isFrioyaTenantOrLegacy(existing());
+      // Phase A: keep allow list compatible with queries that do not yet constrain tenantId.
+      // Phase B (post-backfill): add resource.data.tenantId == 'frioya-baq' together with where('tenantId', '==', 'frioya-baq').
       allow list: if resource.data.inStock == true || isAdmin();
       allow create: if isAdmin() &&
         isValidId(productId) &&
@@ -196,6 +204,7 @@ service cloud.firestore {
         (
           incoming().diff(existing()).affectedKeys().hasOnly(['inStock', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['price', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['tenantId', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'presentation', 'description', 'image', 'price', 'inStock', 'coldTemp', 'lowStockUnits', 'updatedAt'])
         );
       allow delete: if isAdmin() && isValidId(productId);
@@ -203,7 +212,7 @@ service cloud.firestore {
 
     // --- Collection: /users/{userId} (Non-PII profile) ---
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isValidId(userId) && isFrioyaTenantOrLegacy(existing()) && (isOwner(userId) || isAdmin());
       allow list: if false;
       allow create: if isVerifiedUser() &&
         isValidId(userId) &&
@@ -272,7 +281,9 @@ service cloud.firestore {
 
     // --- Collection: /orders/{orderId} (Owner & Admin isolated PII) ---
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow get: if isValidId(orderId) && isSignedIn() && isFrioyaTenantOrLegacy(existing()) && (existing().ownerId == request.auth.uid || isAdmin());
+      // Phase A: keep allow list compatible with queries that do not yet constrain tenantId.
+      // Phase B (post-backfill): add resource.data.tenantId == 'frioya-baq' together with where('tenantId', '==', 'frioya-baq').
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() &&
         isValidId(orderId) &&
@@ -315,6 +326,35 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/orders/$(orderId)).data.ownerId == request.auth.uid;
         allow update, delete: if false;
       }
+    }
+
+    // --- Collection: /releases/{releaseId} (Tenant-isolated version registry) ---
+    function isValidRelease(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.version is string && data.version.size() >= 1 && data.version.size() <= 32 &&
+        data.channel in ['desarrollo', 'preview', 'estable'] &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 20 &&
+        data.notes is string && data.notes.size() >= 1 && data.notes.size() <= 400 &&
+        data.tenantId == 'frioya-baq' &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function hasValidReleaseKeys(data) {
+      return data.keys().hasAll(['id', 'version', 'channel', 'date', 'notes', 'tenantId', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'version', 'channel', 'date', 'notes', 'tenantId', 'createdBy', 'createdAt']);
+    }
+
+    match /releases/{releaseId} {
+      allow get: if isValidId(releaseId) && isAdmin() && existing().tenantId == 'frioya-baq';
+      allow list: if isAdmin() && resource.data.tenantId == 'frioya-baq';
+      allow create, update: if isAdmin() &&
+        isValidId(releaseId) &&
+        hasValidReleaseKeys(incoming()) &&
+        isValidRelease(incoming()) &&
+        incoming().id == releaseId &&
+        incoming().createdAt == request.time;
+      allow delete: if false;
     }
   }
 }

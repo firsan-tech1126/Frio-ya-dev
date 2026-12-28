@@ -5,13 +5,24 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
+  IDEMPOTENCY_KEY_TTL_MS,
   createRateLimiter,
   getAppCheckMode,
-  requireAdminIamConfigured,
+  isIamOrCredentialError,
   requireAppCheck,
-  requireBearerHeader,
+  requireStrictAdmin,
 } from './src/middleware/auth.ts';
-import { BRAND_NAME, DEFAULT_TENANT_ID, PRIMARY_DOMAIN } from './src/config/tenant.ts';
+import { getAdminAuth, getAdminProjectMetadata } from './src/server/firebaseAdmin.ts';
+import { DEFAULT_TENANT_ID, PRIMARY_DOMAIN } from './src/config/tenant.ts';
+import { BUILD_VERSION_INFO } from './src/generated/versionInfo.ts';
+
+const ALLOWED_STAFF_ROLES = new Set([
+  'admin',
+  'admin_ops',
+  'gestor_comercial',
+  'conductor_flota',
+  'soporte',
+]);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -157,29 +168,114 @@ async function startServer() {
   const chatLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
   const recaptchaLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
 
+  const runtimeVersion = process.env.APP_VERSION?.trim() || BUILD_VERSION_INFO.version;
+  const runtimeChannel = BUILD_VERSION_INFO.channel;
+  const runtimeBuildId = process.env.APP_BUILD_ID?.trim() || BUILD_VERSION_INFO.buildId;
+
+  // Unified security & cache headers (mirrors firebase.multisite.json without breaking AI Studio iframe previews)
+  const BASE_CSP_NO_FRAME_LOCK =
+    "default-src 'self' https://frioya.ai.studio https://*.frioya.ai.studio https://*.run.app; " +
+    "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com https://www.google.com; " +
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+    "font-src 'self' https://fonts.gstatic.com; " +
+    "img-src 'self' data: blob: https:; " +
+    "worker-src 'self' blob:; " +
+    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.google.com; " +
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://*.run.app https://frioya.ai.studio https://*.frioya.ai.studio;";
+
+  const STRICT_CSP_DENY_FRAME = `${BASE_CSP_NO_FRAME_LOCK} frame-ancestors 'none';`;
+
+  app.use((req, res, next) => {
+    const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const hostname = rawHost.split(':')[0];
+    const cleanPath = req.path.toLowerCase();
+
+    const isPreviewHost =
+      /^ais-(dev|pre)-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/.test(hostname) ||
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1';
+    const isAdminOrPanelHost =
+      hostname === 'admin.frioya.ai.studio' ||
+      hostname === 'panel.frioya.ai.studio';
+    const isApiOrHealth =
+      cleanPath.startsWith('/api/') ||
+      cleanPath === '/api' ||
+      cleanPath === '/healthz';
+
+    // Always-on hardening headers (safe inside iframe previews)
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+    // Prevent indexing on previews, ops, panel, and API responses
+    if (isPreviewHost || isAdminOrPanelHost || isApiOrHealth) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+
+    // Block framing ONLY on ops, panel, and API endpoints (never on AI Studio preview HTML)
+    if (isAdminOrPanelHost || isApiOrHealth) {
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Content-Security-Policy', STRICT_CSP_DENY_FRAME);
+    } else if (isPreviewHost) {
+      res.setHeader('Content-Security-Policy', BASE_CSP_NO_FRAME_LOCK);
+    }
+
+    // Enforce no-cache on version manifest, SW, HTML, and webmanifest (Cloud Run previews)
+    if (
+      cleanPath === '/version.json' ||
+      cleanPath === '/sw.js' ||
+      cleanPath === '/manifest.webmanifest' ||
+      cleanPath === '/index.html'
+    ) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
+
+  // Public minimal health probe for Cloud Run
   app.get('/healthz', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
-      ok: true,
-      service: 'frioya-api',
-      brand: BRAND_NAME,
-      tenantId: DEFAULT_TENANT_ID,
-      domain: PRIMARY_DOMAIN,
-      timestamp: new Date().toISOString(),
+      status: 'ok',
+      version: runtimeVersion,
+      channel: runtimeChannel,
     });
   });
 
-  app.get('/api/diagnostics', (_req, res) => {
-    res.json({
-      ok: true,
-      tenantId: DEFAULT_TENANT_ID,
-      appCheckMode: getAppCheckMode(),
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-      recaptchaConfigured: Boolean(process.env.RECAPTCHA_SECRET_KEY?.trim()),
-      mapsServerKeyConfigured: Boolean(process.env.GOOGLE_MAPS_SERVER_KEY?.trim()),
-      adminMfaRequired: process.env.ADMIN_REQUIRE_MFA === 'true',
-      timestamp: new Date().toISOString(),
-    });
-  });
+  // Protected diagnostics endpoint backed by firebase-admin verifyIdToken(token, true)
+  app.get(
+    '/api/diagnostics',
+    requireAppCheck,
+    requireStrictAdmin,
+    (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      const adminMeta = getAdminProjectMetadata();
+      res.json({
+        ok: true,
+        version: runtimeVersion,
+        channel: runtimeChannel,
+        buildId: runtimeBuildId,
+        tenantId: DEFAULT_TENANT_ID,
+        domain: PRIMARY_DOMAIN,
+        projectId: adminMeta.projectId,
+        firestoreDatabaseId: adminMeta.firestoreDatabaseId,
+        adminSdkInitialized: adminMeta.initialized,
+        appCheckMode: getAppCheckMode(),
+        geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+        recaptchaConfigured: Boolean(process.env.RECAPTCHA_SECRET_KEY?.trim()),
+        mapsServerKeyConfigured: Boolean(process.env.GOOGLE_MAPS_SERVER_KEY?.trim()),
+        adminMfaRequired: process.env.ADMIN_REQUIRE_MFA === 'true',
+        idempotencyKeyTtlHours: Math.round(IDEMPOTENCY_KEY_TTL_MS / 3_600_000),
+        timestamp: new Date().toISOString(),
+      });
+    }
+  );
 
   app.post('/api/recaptcha/assessment', recaptchaLimiter, (_req, res) => {
     if (!process.env.RECAPTCHA_SECRET_KEY?.trim()) {
@@ -192,9 +288,145 @@ async function startServer() {
     res.json({ ok: true, score: 0.9, tenantId: DEFAULT_TENANT_ID });
   });
 
-  app.post('/api/admin/staff', requireAppCheck, requireBearerHeader, requireAdminIamConfigured);
-  app.patch('/api/admin/staff/:uid', requireAppCheck, requireBearerHeader, requireAdminIamConfigured);
-  app.delete('/api/admin/staff/:uid', requireAppCheck, requireBearerHeader, requireAdminIamConfigured);
+  // Server-authoritative RBAC Staff Management (tenantId locked to frioya-baq)
+  app.get('/api/admin/staff', requireAppCheck, requireStrictAdmin, async (_req, res) => {
+    const adminAuth = getAdminAuth();
+    if (!adminAuth) {
+      res.status(503).json({ error: 'Firebase Admin SDK no disponible.', code: 'ADMIN_UNAVAILABLE' });
+      return;
+    }
+    try {
+      const list = await adminAuth.listUsers(100);
+      const staff = list.users
+        .filter((u) => {
+          const claims = u.customClaims ?? {};
+          return claims.tenantId === DEFAULT_TENANT_ID && typeof claims.role === 'string';
+        })
+        .map((u) => ({
+          uid: u.uid,
+          email: u.email ?? '',
+          displayName: u.displayName ?? u.email ?? u.uid,
+          role: String(u.customClaims?.role),
+          hubIds: Array.isArray(u.customClaims?.hubIds) ? u.customClaims?.hubIds : [],
+          emailVerified: u.emailVerified,
+          disabled: u.disabled,
+          tenantId: DEFAULT_TENANT_ID,
+        }));
+      res.json({ ok: true, tenantId: DEFAULT_TENANT_ID, staff });
+    } catch (err: unknown) {
+      res.status(isIamOrCredentialError(err) ? 503 : 500).json({
+        error: 'No se pudo listar el personal de Firebase Auth (verifica roles IAM).',
+        code: isIamOrCredentialError(err) ? 'ADMIN_IAM_UNAVAILABLE' : 'STAFF_LIST_ERROR',
+      });
+    }
+  });
+
+  app.post('/api/admin/staff', requireAppCheck, requireStrictAdmin, async (req, res) => {
+    const adminAuth = getAdminAuth();
+    if (!adminAuth) {
+      res.status(503).json({ error: 'Firebase Admin SDK no disponible.', code: 'ADMIN_UNAVAILABLE' });
+      return;
+    }
+    const body = req.body as { email?: string; role?: string; hubIds?: string[] };
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const role = typeof body?.role === 'string' ? body.role.trim() : '';
+    const hubIds = Array.isArray(body?.hubIds)
+      ? body.hubIds.filter((h): h is string => typeof h === 'string' && h.length <= 40).slice(0, 10)
+      : [];
+
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Correo inválido.', code: 'INVALID_EMAIL' });
+      return;
+    }
+    if (!ALLOWED_STAFF_ROLES.has(role)) {
+      res.status(400).json({ error: 'Rol RBAC inválido.', code: 'INVALID_ROLE' });
+      return;
+    }
+
+    try {
+      const userRecord = await adminAuth.getUserByEmail(email);
+      await adminAuth.setCustomUserClaims(userRecord.uid, {
+        role,
+        tenantId: DEFAULT_TENANT_ID,
+        hubIds,
+      });
+      res.json({
+        ok: true,
+        uid: userRecord.uid,
+        email: userRecord.email,
+        role,
+        tenantId: DEFAULT_TENANT_ID,
+        hubIds,
+      });
+    } catch (err: unknown) {
+      const code = String((err as { code?: string })?.code ?? '');
+      if (code === 'auth/user-not-found') {
+        res.status(404).json({
+          error: 'El usuario aún no existe en Firebase Auth; pídele iniciar sesión una vez.',
+          code: 'USER_NOT_FOUND',
+        });
+        return;
+      }
+      res.status(isIamOrCredentialError(err) ? 503 : 500).json({
+        error: 'No se pudieron asignar los Custom Claims (verifica roles IAM).',
+        code: isIamOrCredentialError(err) ? 'ADMIN_IAM_UNAVAILABLE' : 'STAFF_UPDATE_ERROR',
+      });
+    }
+  });
+
+  app.patch('/api/admin/staff/:uid', requireAppCheck, requireStrictAdmin, async (req, res) => {
+    const adminAuth = getAdminAuth();
+    if (!adminAuth) {
+      res.status(503).json({ error: 'Firebase Admin SDK no disponible.', code: 'ADMIN_UNAVAILABLE' });
+      return;
+    }
+    const uid = req.params.uid?.trim();
+    const body = req.body as { role?: string; hubIds?: string[] };
+    const role = typeof body?.role === 'string' ? body.role.trim() : '';
+    const hubIds = Array.isArray(body?.hubIds)
+      ? body.hubIds.filter((h): h is string => typeof h === 'string' && h.length <= 40).slice(0, 10)
+      : [];
+    if (!uid || !ALLOWED_STAFF_ROLES.has(role)) {
+      res.status(400).json({ error: 'UID o rol inválido.', code: 'INVALID_INPUT' });
+      return;
+    }
+    try {
+      await adminAuth.setCustomUserClaims(uid, {
+        role,
+        tenantId: DEFAULT_TENANT_ID,
+        hubIds,
+      });
+      res.json({ ok: true, uid, role, tenantId: DEFAULT_TENANT_ID, hubIds });
+    } catch (err: unknown) {
+      res.status(isIamOrCredentialError(err) ? 503 : 500).json({
+        error: 'No se pudieron actualizar los Custom Claims.',
+        code: isIamOrCredentialError(err) ? 'ADMIN_IAM_UNAVAILABLE' : 'STAFF_PATCH_ERROR',
+      });
+    }
+  });
+
+  app.delete('/api/admin/staff/:uid', requireAppCheck, requireStrictAdmin, async (req, res) => {
+    const adminAuth = getAdminAuth();
+    if (!adminAuth) {
+      res.status(503).json({ error: 'Firebase Admin SDK no disponible.', code: 'ADMIN_UNAVAILABLE' });
+      return;
+    }
+    const uid = req.params.uid?.trim();
+    if (!uid) {
+      res.status(400).json({ error: 'UID requerido.', code: 'INVALID_UID' });
+      return;
+    }
+    try {
+      await adminAuth.setCustomUserClaims(uid, {});
+      await adminAuth.revokeRefreshTokens(uid);
+      res.json({ ok: true, uid, revoked: true });
+    } catch (err: unknown) {
+      res.status(isIamOrCredentialError(err) ? 503 : 500).json({
+        error: 'No se pudo revocar el acceso del usuario.',
+        code: isIamOrCredentialError(err) ? 'ADMIN_IAM_UNAVAILABLE' : 'STAFF_REVOKE_ERROR',
+      });
+    }
+  });
 
   app.post('/api/chat', chatLimiter, requireAppCheck, async (req, res) => {
     const ai = getGeminiClient();
@@ -372,8 +604,25 @@ export class ErrorOverlay extends HTMLElement {}
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders(res, filePath) {
+            const base = path.basename(filePath).toLowerCase();
+            if (
+              base === 'version.json' ||
+              base === 'sw.js' ||
+              base === 'manifest.webmanifest' ||
+              base === 'index.html'
+            ) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+          },
+        })
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }

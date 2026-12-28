@@ -25,6 +25,14 @@ import {
   hasTenantAccess,
 } from '../rbac';
 import { evaluateStrictAdminPolicy } from '../strictAuthPolicy';
+import { computeAtomicOrderDeductions } from '../atomicInventory';
+import {
+  HISTORICAL_SEED_RELEASES,
+  comparePublishedVersion,
+  deriveReleaseChannel,
+  formatVersionBadge,
+  mergeReleaseHistory,
+} from '../versioning';
 
 test('domainRouting identifies production subdomains and AI Studio previews', () => {
   assert.equal(isStoreDomain('frioya.ai.studio'), true);
@@ -220,4 +228,93 @@ test('firebaseAppCheckHelper flags secret leaks on client VITE_ variables', () =
     VITE_RECAPTCHA_SECRET_KEY: 'should-never-exist',
   });
   assert.equal(leaky.containsSecret, true);
+});
+
+test('versioning derives channel, checks exact buildId, and merges history idempotently', () => {
+  assert.equal(deriveReleaseChannel('0.0.1-dev'), 'desarrollo');
+  assert.equal(deriveReleaseChannel('0.2.0-rc.1'), 'preview');
+  assert.equal(deriveReleaseChannel('0.2.0-beta.2'), 'preview');
+  assert.equal(deriveReleaseChannel('1.0.0'), 'estable');
+  assert.equal(formatVersionBadge('0.0.1-dev', 'desarrollo'), 'v0.0.1-dev · Dev');
+
+  // Exact inequality prevents false positives when 0.0.1-dev coexists with 1.2.0 history
+  assert.equal(
+    comparePublishedVersion(
+      { version: '0.0.1-dev', buildId: 'dev-aaa' },
+      { version: '0.0.1-dev', buildId: 'dev-aaa' }
+    ).hasUpdate,
+    false
+  );
+  assert.equal(
+    comparePublishedVersion(
+      { version: '0.0.1-dev', buildId: 'dev-aaa' },
+      { version: '0.0.1-dev', buildId: 'dev-bbb' }
+    ).reason,
+    'build_changed'
+  );
+  assert.equal(
+    comparePublishedVersion(
+      { version: '0.0.1-dev', buildId: 'dev-aaa' },
+      { version: '0.0.2-dev', buildId: 'dev-bbb' }
+    ).reason,
+    'version_changed'
+  );
+
+  const merged = mergeReleaseHistory({
+    currentInfo: {
+      version: '0.0.1-dev',
+      channel: 'desarrollo',
+      channelLabel: 'Desarrollo',
+      releaseDate: '2026-12-28T12:00:00Z',
+      buildId: 'dev-aaa',
+      tenantId: DEFAULT_TENANT_ID,
+    },
+    localEntries: [
+      {
+        id: 'rel-1-2-0',
+        version: '1.2.0',
+        channel: 'preview',
+        date: '2026-12-28',
+        notes: 'Nota preservada',
+        tenantId: DEFAULT_TENANT_ID,
+      },
+    ],
+    historicalSeeds: HISTORICAL_SEED_RELEASES,
+  });
+  assert.equal(merged[0].version, '0.0.1-dev');
+  assert.equal(merged[0].isCurrent, true);
+  assert.equal(merged.filter((r) => r.version === '1.2.0').length, 1);
+  assert.ok(merged.some((r) => r.version === '1.0.0'));
+});
+
+test('computeAtomicOrderDeductions expands combo recipes and blocks overselling', () => {
+  const inventory = [
+    { productId: 'aguila', inStock: true, availableUnits: 10, depositPerUnitCOP: 1000 },
+    { productId: 'hielo', inStock: true, availableUnits: 3 },
+    {
+      productId: 'combo-parche',
+      inStock: true,
+      availableUnits: 5,
+      comboComponents: [
+        { productId: 'aguila', unitsPerCombo: 6 },
+        { productId: 'hielo', unitsPerCombo: 1 },
+      ],
+    },
+  ];
+
+  const okRes = computeAtomicOrderDeductions(inventory, [
+    { productId: 'combo-parche', quantity: 1, withReturnable: false },
+    { productId: 'aguila', quantity: 2, withReturnable: true },
+  ]);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.deductions.aguila, 8);
+  assert.equal(okRes.updatedUnits.aguila, 2);
+  assert.equal(okRes.updatedUnits.hielo, 2);
+  assert.equal(okRes.returnableDepositTotalCOP, 2000);
+
+  const oversell = computeAtomicOrderDeductions(inventory, [
+    { productId: 'combo-parche', quantity: 2, withReturnable: false },
+  ]);
+  assert.equal(oversell.ok, false);
+  assert.equal(oversell.errorCode, 'INSUFFICIENT_STOCK');
 });

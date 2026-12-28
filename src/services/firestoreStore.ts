@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -13,8 +14,10 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
+import { DEFAULT_TENANT_ID } from '../config/tenant';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import type { CartItem, Order, OrderItemSnapshot, OrderStatus, Product } from '../types/store';
+import { deriveReleaseChannel, makeReleaseId, type ReleaseEntry } from '../utils/versioning';
 
 // Constants synchronized verbatim with firebase-blueprint.json
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
@@ -462,5 +465,151 @@ export async function updateOrderStatusInFirestore(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function createOrderAtomicInFirestore(
+  uid: string,
+  order: Order,
+  cartToClear: CartItem[]
+): Promise<void> {
+  const safeUid = sanitizeId(uid, MAX_UID_LEN);
+  const safeOrderId = sanitizeId(order.id);
+  const orderPath = `orders/${safeOrderId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      for (const item of order.items) {
+        const productRef = doc(db, 'products', sanitizeId(item.productId));
+        const snap = await tx.get(productRef);
+        if (!snap.exists()) {
+          throw new Error(`Producto no disponible: ${item.name}`);
+        }
+        const data = snap.data() as Record<string, unknown>;
+        if (!data.inStock) {
+          throw new Error(`Sin stock en este momento: ${item.name}`);
+        }
+        if (typeof data.lowStockUnits === 'number' && data.lowStockUnits < item.quantity) {
+          throw new Error(`Stock insuficiente para ${item.name}`);
+        }
+      }
+
+      const orderRef = doc(db, 'orders', safeOrderId);
+      const payload: Record<string, unknown> = {
+        id: safeOrderId,
+        ownerId: safeUid,
+        customerName: clampText(order.customerName, MAX_NAME_LEN),
+        phone: clampText(order.phone, MAX_PHONE_LEN),
+        zoneId: sanitizeId(order.zoneId),
+        zoneName: clampText(order.zoneName, MAX_ZONE_NAME_LEN),
+        address: clampText(order.address, MAX_ADDRESS_LEN),
+        reference: clampText(order.reference, MAX_REF_LEN),
+        paymentMethod: order.paymentMethod,
+        subtotal: Math.max(0, Math.round(order.subtotal)),
+        returnableSavings: Math.max(0, Math.round(order.returnableSavings)),
+        emptyBottlesTotal: Math.max(0, Math.round(order.emptyBottlesTotal)),
+        deliveryFee: Math.max(0, Math.round(order.deliveryFee)),
+        total: Math.max(0, Math.round(order.subtotal)) + Math.max(0, Math.round(order.deliveryFee)),
+        etaLabel: clampText(order.etaLabel, MAX_ETA_LEN),
+        estimatedMinutes: Math.max(5, Math.min(180, Math.round(order.estimatedMinutes))),
+        status: 'recibido',
+        pointOfSale: clampText(order.pointOfSale, MAX_POS_LEN),
+        courierName: clampText(order.courierName, MAX_COURIER_LEN),
+        createdAt: serverTimestamp(),
+        statusUpdatedAt: serverTimestamp(),
+      };
+      if (typeof order.changeFor === 'number' && Number.isFinite(order.changeFor)) {
+        payload.changeFor = Math.max(0, Math.min(10000000, Math.round(order.changeFor)));
+      }
+      tx.set(orderRef, payload);
+
+      order.items.forEach((item, index) => {
+        const itemRef = doc(db, 'orders', safeOrderId, 'items', `item-${index + 1}`);
+        tx.set(itemRef, {
+          productId: sanitizeId(item.productId),
+          name: clampText(item.name, MAX_PRODUCT_NAME_LEN),
+          presentation: clampText(item.presentation, MAX_PRESENTATION_LEN),
+          quantity: Math.max(1, Math.min(99, Math.round(item.quantity))),
+          unitPrice: Math.max(0, Math.min(5000000, Math.round(item.unitPrice))),
+          withReturnable: Boolean(item.withReturnable),
+          emptyBottles: Math.max(0, Math.min(1000, Math.round(item.emptyBottles))),
+        });
+      });
+
+      for (const cartEntry of cartToClear) {
+        const cartDocId = getCartItemDocId(cartEntry.productId, cartEntry.withReturnable);
+        tx.delete(doc(db, 'users', safeUid, 'cart', cartDocId));
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, orderPath);
+  }
+}
+
+export async function fetchReleasesFromFirestore(): Promise<ReleaseEntry[]> {
+  const path = 'releases';
+  try {
+    const q = query(
+      collection(db, path),
+      where('tenantId', '==', DEFAULT_TENANT_ID),
+      limit(LIST_LIMIT)
+    );
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map((d) => {
+      const data = d.data() as Record<string, unknown>;
+      const version = String(data.version ?? '0.0.1-dev');
+      return {
+        id: String(data.id ?? d.id),
+        version,
+        channel:
+          data.channel === 'desarrollo' || data.channel === 'preview' || data.channel === 'estable'
+            ? data.channel
+            : deriveReleaseChannel(version),
+        date: String(data.date ?? new Date().toISOString().slice(0, 10)),
+        notes: String(data.notes ?? ''),
+        tenantId: String(data.tenantId ?? DEFAULT_TENANT_ID),
+        createdBy: typeof data.createdBy === 'string' ? data.createdBy : 'admin',
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveReleaseInFirestore(entry: {
+  version: string;
+  date: string;
+  notes: string;
+  createdBy: string;
+}): Promise<ReleaseEntry> {
+  const version = clampText(entry.version, 32);
+  const id = makeReleaseId(version);
+  const channel = deriveReleaseChannel(version);
+  const path = `releases/${id}`;
+  const date = clampText(entry.date, 20);
+  const notes = clampText(entry.notes, 400);
+  const createdBy = clampText(entry.createdBy || 'admin', 120);
+
+  try {
+    await setDoc(doc(db, 'releases', id), {
+      id,
+      version,
+      channel,
+      date,
+      notes,
+      tenantId: DEFAULT_TENANT_ID,
+      createdBy,
+      createdAt: serverTimestamp(),
+    });
+    return {
+      id,
+      version,
+      channel,
+      date,
+      notes,
+      tenantId: DEFAULT_TENANT_ID,
+      createdBy,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

@@ -18,6 +18,8 @@ import { STATIC_PREVIEW_MODE } from './config/appMode';
 import { useFirebase } from './contexts/FirebaseContext';
 import { useStoreState, type CreateOrderPayload } from './hooks/useStoreState';
 import type { CustomerTab, ViewMode } from './types/store';
+import { BUILD_VERSION_INFO } from './generated/versionInfo';
+import { formatVersionBadge } from './utils/versioning';
 import {
   getAdminBaseUrl,
   getPanelSectionFromHash,
@@ -248,14 +250,20 @@ export default function App() {
 
       {activeCustomerTab === 'pedidos' && (
         <footer className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mt-10 border-t border-white/10 pt-6 pb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-[#a0a0a7]">
-          <div>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="font-extrabold text-[#f4f4f5]">
               Frío<span className="text-[#30e9d4]">YA</span>
             </span>
-            <span className="mx-2 text-zinc-600" aria-hidden="true">
+            <span className="text-zinc-600" aria-hidden="true">
               ·
             </span>
             <span>Barranquilla Norte y Riomar</span>
+            <span className="text-zinc-600" aria-hidden="true">
+              ·
+            </span>
+            <span className="font-mono text-[10px] text-[#30e9d4]/90">
+              {formatVersionBadge(BUILD_VERSION_INFO.version, BUILD_VERSION_INFO.channel)}
+            </span>
           </div>
           <ViewModeSwitcher
             viewMode={activeViewMode}

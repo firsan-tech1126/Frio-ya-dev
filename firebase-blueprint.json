@@ -383,6 +383,22 @@
         "withReturnable",
         "emptyBottles"
       ]
+    },
+    "Release": {
+      "title": "Release",
+      "description": "Tenant-isolated semantic version release entry for FrioYa Panel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "channel": { "type": "string", "enum": ["desarrollo", "preview", "estable"] },
+        "date": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "notes": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "tenantId": { "type": "string", "enum": ["frioya-baq"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "version", "channel", "date", "notes", "tenantId", "createdBy", "createdAt"]
     }
   },
   "firestore": {
@@ -413,6 +429,10 @@
     "/orders/{orderId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/OrderItem" },
       "description": "Immutable line item snapshots belonging to a parent order."
+    },
+    "/releases/{releaseId}": {
+      "schema": { "$ref": "#/entities/Release" },
+      "description": "Semantic version release registry scoped to tenantId frioya-baq."
     }
   }
 }

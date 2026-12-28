@@ -13,7 +13,9 @@ import {
 import { STATIC_PREVIEW_MODE } from '../config/appMode';
 import { CATEGORIES, ORDER_STATUS_META } from '../data/catalog';
 import type { CartItem, CategoryId, Order, Product, ViewMode, Zone } from '../types/store';
+import { BUILD_VERSION_INFO } from '../generated/versionInfo';
 import { formatCOP } from '../utils/format';
+import { formatVersionBadge } from '../utils/versioning';
 import { HeroCarnavalCarousel } from './HeroCarnavalCarousel';
 import { ProductCard } from './ProductCard';
 import { ViewModeSwitcher } from './ViewModeSwitcher';
@@ -318,14 +320,22 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
 
       {/* Clean Footer */}
       <footer className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mt-14 border-t border-white/10 pt-8 pb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 text-xs text-[#a0a0a7]">
-        <div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-extrabold text-[#f4f4f5]">
             Frío<span className="text-[#30e9d4]">YA</span>
           </span>
-          <span className="mx-2 text-zinc-600" aria-hidden="true">
+          <span className="text-zinc-600" aria-hidden="true">
             ·
           </span>
           <span>Barranquilla Norte y Riomar</span>
+          <span className="text-zinc-600" aria-hidden="true">
+            ·
+          </span>
+          <span className="font-mono text-[10px] text-[#a0a0a7]">
+            <span className="text-[#30e9d4]/90">
+              {formatVersionBadge(BUILD_VERSION_INFO.version, BUILD_VERSION_INFO.channel)}
+            </span>
+          </span>
         </div>
         <ViewModeSwitcher
           viewMode={viewMode}
