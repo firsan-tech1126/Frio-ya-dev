@@ -1,0 +1,232 @@
+import { useState } from 'react';
+import { AgeGateModal } from './components/AgeGateModal';
+import { CartDrawer } from './components/CartDrawer';
+import { CheckoutModal } from './components/CheckoutModal';
+import { CustomerView } from './components/CustomerView';
+import { FrioBotWidget } from './components/FrioBotWidget';
+import { Header } from './components/Header';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { OrderTrackingView } from './components/OrderTrackingView';
+import { SplashLoader } from './components/SplashLoader';
+import { StoreAdminPanel } from './components/StoreAdminPanel';
+import { ToastBanner } from './components/ToastBanner';
+import { ZoneModal } from './components/ZoneModal';
+import { STATIC_PREVIEW_MODE } from './config/appMode';
+import { useStoreState, type CreateOrderPayload } from './hooks/useStoreState';
+import type { CustomerTab, ViewMode } from './types/store';
+
+export default function App() {
+  const store = useStoreState();
+
+  const [showSplash, setShowSplash] = useState(true);
+  const [viewMode, setViewMode] = useState<ViewMode>('cliente');
+  const [customerTab, setCustomerTab] = useState<CustomerTab>('inicio');
+  const [isAgeModalOpen, setIsAgeModalOpen] = useState(false);
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [isZoneModalOpen, setIsZoneModalOpen] = useState(false);
+
+  const handleConfirmOrder = (payload: CreateOrderPayload) => {
+    if (STATIC_PREVIEW_MODE) return;
+    const created = store.createOrder(payload);
+    if (created) {
+      setIsCheckoutOpen(false);
+      setIsCartOpen(false);
+      setViewMode('cliente');
+      setCustomerTab('pedidos');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const handleInspectOrderInClient = (orderId: string) => {
+    if (STATIC_PREVIEW_MODE) return;
+    store.setActiveOrderId(orderId);
+    setViewMode('cliente');
+    setCustomerTab('pedidos');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const activeViewMode: ViewMode = STATIC_PREVIEW_MODE ? 'cliente' : viewMode;
+  const activeCustomerTab: CustomerTab = STATIC_PREVIEW_MODE ? 'inicio' : customerTab;
+  const visibleCart = STATIC_PREVIEW_MODE ? [] : store.cart;
+  const visibleCartCount = STATIC_PREVIEW_MODE ? 0 : store.cartSummary.itemCount;
+  const visibleCartTotal = STATIC_PREVIEW_MODE ? 0 : store.cartSummary.total;
+
+  return (
+    <div className="min-h-screen bg-[#0f0f10] text-[#f4f4f5]">
+      {showSplash && <SplashLoader onFinish={() => setShowSplash(false)} />}
+      <Header
+        viewMode={activeViewMode}
+        onChangeViewMode={(mode) => {
+          if (STATIC_PREVIEW_MODE) return;
+          setViewMode(mode);
+          if (mode === 'cliente') {
+            setCustomerTab('inicio');
+          }
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        cartItemCount={visibleCartCount}
+        cartTotal={visibleCartTotal}
+        onOpenCart={() => {
+          if (STATIC_PREVIEW_MODE) return;
+          setIsCartOpen(true);
+        }}
+        pendingOrdersCount={store.pendingOrdersCount}
+      />
+
+      {!STATIC_PREVIEW_MODE && <ToastBanner toast={store.toast} />}
+
+      <main>
+        {activeViewMode === 'tienda' ? (
+          <StoreAdminPanel
+            orders={store.orders}
+            products={store.products}
+            avgDeliveryMinutes={store.avgDeliveryMinutes}
+            onUpdateOrderStatus={store.updateOrderStatus}
+            onToggleProductStock={store.toggleProductStock}
+            onUpdateProductPrice={store.updateProductPrice}
+            onInspectOrderInClient={handleInspectOrderInClient}
+            onResetDemo={store.resetDemo}
+          />
+        ) : activeCustomerTab === 'pedidos' ? (
+          <OrderTrackingView
+            orders={store.orders}
+            activeOrder={store.activeOrder}
+            onSelectOrder={(orderId) => store.setActiveOrderId(orderId)}
+            onBackToCatalog={() => {
+              setCustomerTab('inicio');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onOpenAdminPanel={() => {
+              setViewMode('tienda');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        ) : (
+          <CustomerView
+            ageVerified={store.ageVerified}
+            selectedZone={store.selectedZone}
+            savedAddress={store.savedAddress}
+            products={store.products}
+            cart={visibleCart}
+            cartItemCount={visibleCartCount}
+            cartTotal={visibleCartTotal}
+            activeOrder={store.activeOrder}
+            onOpenAgeGate={() => {
+              if (STATIC_PREVIEW_MODE) return;
+              setIsAgeModalOpen(true);
+            }}
+            onOpenZoneModal={() => {
+              if (STATIC_PREVIEW_MODE) return;
+              setIsZoneModalOpen(true);
+            }}
+            onAddToCart={(productId, withReturnable) => {
+              if (STATIC_PREVIEW_MODE) return;
+              store.addToCart(productId, withReturnable);
+            }}
+            onUpdateCartQty={(productId, withReturnable, delta) => {
+              if (STATIC_PREVIEW_MODE) return;
+              store.updateCartQuantity(productId, withReturnable, delta);
+            }}
+            onOpenCart={() => {
+              if (STATIC_PREVIEW_MODE) return;
+              setIsCartOpen(true);
+            }}
+            onOpenTracking={() => {
+              if (STATIC_PREVIEW_MODE) return;
+              setCustomerTab('pedidos');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+      </main>
+
+      {/* Modals, Drawers & FrioBot disabled in static preview mode */}
+      {!STATIC_PREVIEW_MODE && (
+        <>
+          {isAgeModalOpen && (
+            <AgeGateModal
+              initialZoneId={store.selectedZone.id}
+              initialAddress={store.savedAddress}
+              onConfirm={(zoneId, address) => {
+                store.verifyAgeAndZone(zoneId, address);
+                setIsAgeModalOpen(false);
+              }}
+              onClose={() => setIsAgeModalOpen(false)}
+            />
+          )}
+
+          {isZoneModalOpen && (
+            <ZoneModal
+              currentZoneId={store.selectedZone.id}
+              currentAddress={store.savedAddress}
+              onSave={store.setZone}
+              onClose={() => setIsZoneModalOpen(false)}
+            />
+          )}
+
+          <CartDrawer
+            isOpen={isCartOpen}
+            onClose={() => setIsCartOpen(false)}
+            detailed={store.cartSummary.detailed}
+            allProducts={store.products}
+            subtotal={store.cartSummary.subtotal}
+            returnableSavings={store.cartSummary.returnableSavings}
+            emptyBottlesTotal={store.cartSummary.emptyBottlesTotal}
+            deliveryFee={store.cartSummary.deliveryFee}
+            total={store.cartSummary.total}
+            qualifiesFreeDelivery={store.cartSummary.qualifiesFreeDelivery}
+            remainingForFreeDelivery={store.cartSummary.remainingForFreeDelivery}
+            selectedZone={store.selectedZone}
+            onUpdateQty={store.updateCartQuantity}
+            onToggleReturnable={store.toggleCartItemReturnable}
+            onQuickAdd={(productId) => store.addToCart(productId, false)}
+            onProceedCheckout={() => {
+              setIsCartOpen(false);
+              setIsCheckoutOpen(true);
+            }}
+          />
+
+          <CheckoutModal
+            isOpen={isCheckoutOpen}
+            onClose={() => setIsCheckoutOpen(false)}
+            selectedZone={store.selectedZone}
+            initialAddress={store.savedAddress}
+            subtotal={store.cartSummary.subtotal}
+            deliveryFee={store.cartSummary.deliveryFee}
+            total={store.cartSummary.total}
+            returnableSavings={store.cartSummary.returnableSavings}
+            emptyBottlesTotal={store.cartSummary.emptyBottlesTotal}
+            itemCount={store.cartSummary.itemCount}
+            onConfirmOrder={handleConfirmOrder}
+          />
+
+          {activeViewMode === 'cliente' &&
+            !isCartOpen &&
+            !isCheckoutOpen &&
+            !isAgeModalOpen &&
+            !isZoneModalOpen && (
+              <FrioBotWidget
+                context={{
+                  products: store.products,
+                  selectedZone: store.selectedZone,
+                  cartItemCount: store.cartSummary.itemCount,
+                  cartSubtotal: store.cartSummary.subtotal,
+                  cartDeliveryFee: store.cartSummary.deliveryFee,
+                  remainingForFreeDelivery: store.cartSummary.remainingForFreeDelivery,
+                  activeOrder: store.activeOrder,
+                }}
+                cart={store.cart}
+                hasFloatingCart={activeCustomerTab === 'inicio' && store.cartSummary.itemCount > 0}
+                onAddToCart={(productId, withReturnable) =>
+                  store.addToCart(productId, withReturnable)
+                }
+              />
+            )}
+        </>
+      )}
+
+      {!STATIC_PREVIEW_MODE && <OfflineIndicator />}
+    </div>
+  );
+}

@@ -1,0 +1,62 @@
+[
+  {
+    "id": "marimonda",
+    "image": "/images/carnaval/01-marimonda.jpg",
+    "alt": "Cervezas heladas y ron con hielo rodeados de Marimondas del Carnaval de Barranquilla",
+    "badge": "Modo Marimonda",
+    "headline": "¡Saca tu lado bacano!",
+    "subtitle": "Combos de frías bien vestidas de novia volando pa' tu puerta en 20–30 min.",
+    "accentFrom": "#EC4899",
+    "accentTo": "#06B6D4"
+  },
+  {
+    "id": "garabato",
+    "image": "/images/carnaval/02-garabato.jpg",
+    "alt": "Cervezas escarchadas y licor sobre hielo con comparsa de la Danza del Garabato",
+    "badge": "Ritual del Garabato",
+    "headline": "¡Que la vida le gane a la sed!",
+    "subtitle": "Pide cervezas heladas, licores y hielo cristal antes de que se apague la rumba.",
+    "accentFrom": "#EF4444",
+    "accentTo": "#FACC15"
+  },
+  {
+    "id": "congo",
+    "image": "/images/carnaval/03-congo.jpg",
+    "alt": "Bebidas frías sobre hielo con turbantes de la Danza del Congo y Torito Ribeño",
+    "badge": "Pura Tradición Congo",
+    "headline": "¡Que suene el tambor y no falte la fría!",
+    "subtitle": "Entrega tus envases retornables en tu puerta y ahorra $6.000 al instante.",
+    "accentFrom": "#FACC15",
+    "accentTo": "#22C55E"
+  },
+  {
+    "id": "cumbia-puloy",
+    "image": "/images/carnaval/04-cumbia-puloy.jpg",
+    "alt": "Cervezas y licor helado con bailarines de Cumbia, pollera de Negrita Puloy y velas",
+    "badge": "Noche de Cumbia",
+    "headline": "Prende la fiesta sin salir de casa",
+    "subtitle": "Cervezas heladas y combos carnavaleros desde Alto Prado con domicilio a $4.500.",
+    "accentFrom": "#EF4444",
+    "accentTo": "#FF6B00"
+  },
+  {
+    "id": "verbena-maicena",
+    "image": "/images/carnaval/05-verbena-maicena.jpg",
+    "alt": "Verbena barranquillera con picó iluminado, maicena en el aire y amigos brindando guaro",
+    "badge": "Verbena y Picó",
+    "headline": "¿Llenos de maicena y se acabó el guaro?",
+    "subtitle": "Te llevamos el aguardiente y las frías heladas antes de que se acabe la canción.",
+    "accentFrom": "#06B6D4",
+    "accentTo": "#FACC15"
+  },
+  {
+    "id": "bazar-guaro",
+    "image": "/images/carnaval/06-bazar-guaro.jpg",
+    "alt": "Bazar carnavalero en Barranquilla con amigos llenos de maicena tomando guaro y cervezas",
+    "badge": "Bazar y Recocha",
+    "headline": "¡Guaro helado, limón y balde de hielo!",
+    "subtitle": "Arma el combo pa' todo el parche y recibe volando en Barranquilla Norte y Riomar.",
+    "accentFrom": "#FF6B00",
+    "accentTo": "#EC4899"
+  }
+]

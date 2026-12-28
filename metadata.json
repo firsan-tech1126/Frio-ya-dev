@@ -1,0 +1,6 @@
+{
+  "name": "La Cava Fría",
+  "description": "Delivery hiperlocal de bebidas frías, licores, cervezas retornables y snacks en menos de 35 minutos en Barranquilla.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
