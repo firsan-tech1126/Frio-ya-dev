@@ -47,19 +47,26 @@ test('domainRouting identifies production subdomains and AI Studio previews', ()
   assert.equal(getPanelSectionFromHash('#panel/permisos'), 'permisos');
   assert.equal(redirectIfAppSubdomain(previewHost, '#admin'), null);
 
-  // Public storefront blocks direct #admin / #panel hashes
-  assert.equal(resolveAppViewFromHash('#admin', 'frioya.ai.studio'), 'storefront');
-  assert.equal(resolveAppViewFromHash('#panel', 'frioya.ai.studio'), 'storefront');
+  // Public storefront strict mode (when dedicated subdomain SSL certs are active)
+  assert.equal(resolveAppViewFromHash('#admin', 'frioya.ai.studio', false), 'storefront');
+  assert.equal(resolveAppViewFromHash('#panel', 'frioya.ai.studio', false), 'storefront');
   assert.equal(
-    redirectIfAppSubdomain('frioya.ai.studio', '#admin'),
+    redirectIfAppSubdomain('frioya.ai.studio', '#admin', false),
     'https://frioya.ai.studio/'
   );
+  assert.equal(getAdminBaseUrl('frioya.ai.studio', false), 'https://admin.frioya.ai.studio');
+  assert.equal(getPanelBaseUrl('frioya.ai.studio', false), 'https://panel.frioya.ai.studio');
+
+  // Temporary hash mode on primary domain while subdomain SSL certs are provisioned
+  assert.equal(resolveAppViewFromHash('#admin', 'frioya.ai.studio', true), 'admin');
+  assert.equal(resolveAppViewFromHash('#panel/permisos', 'frioya.ai.studio', true), 'panel');
+  assert.equal(redirectIfAppSubdomain('frioya.ai.studio', '#admin', true), null);
+  assert.equal(getAdminBaseUrl('frioya.ai.studio', true), 'https://frioya.ai.studio/#admin');
+  assert.equal(getPanelBaseUrl('frioya.ai.studio', true), 'https://frioya.ai.studio/#panel');
 
   // URL builders stay on preview origin
   assert.ok(getAdminBaseUrl(previewHost).endsWith('/#admin'));
   assert.ok(getPanelBaseUrl(previewHost).endsWith('/#panel'));
-  assert.equal(getAdminBaseUrl('frioya.ai.studio'), 'https://admin.frioya.ai.studio');
-  assert.equal(getPanelBaseUrl('frioya.ai.studio'), 'https://panel.frioya.ai.studio');
 });
 
 test('rbac enforces 5 roles and isolated tenantId frioya-baq', () => {

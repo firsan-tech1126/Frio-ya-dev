@@ -15,6 +15,7 @@ import { ZoneModal } from './components/ZoneModal';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { PanelControlHub, type PanelSectionId } from './components/panel/PanelControlHub';
 import { STATIC_PREVIEW_MODE } from './config/appMode';
+import { TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN } from './config/tenant';
 import { useFirebase } from './contexts/FirebaseContext';
 import { useStoreState, type CreateOrderPayload } from './hooks/useStoreState';
 import type { CustomerTab, ViewMode } from './types/store';
@@ -85,7 +86,12 @@ export default function App() {
   };
 
   const openAdminSurface = () => {
-    if (isPreviewHostname() || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+    if (
+      isPreviewHostname() ||
+      TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1'
+    ) {
       window.location.hash = '#admin';
       setSurface('admin');
       window.scrollTo({ top: 0, behavior: 'auto' });

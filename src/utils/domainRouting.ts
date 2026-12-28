@@ -1,4 +1,8 @@
-import { PREVIEW_PUBLIC_URL, PRIMARY_DOMAIN } from '../config/tenant';
+import {
+  PREVIEW_PUBLIC_URL,
+  PRIMARY_DOMAIN,
+  TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN,
+} from '../config/tenant';
 
 export type AppSurface = 'storefront' | 'admin' | 'panel';
 
@@ -70,7 +74,10 @@ export function getStoreBaseUrl(hostname?: string): string {
   return `https://${PRIMARY_DOMAIN}`;
 }
 
-export function getAdminBaseUrl(hostname?: string): string {
+export function getAdminBaseUrl(
+  hostname?: string,
+  allowTempHash: boolean = TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN
+): string {
   const host = normalizeHost(
     hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
   );
@@ -82,10 +89,16 @@ export function getAdminBaseUrl(hostname?: string): string {
   if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.localhost')) {
     return 'http://admin.localhost:3000';
   }
+  if (allowTempHash && (host === PRIMARY_DOMAIN || host === `www.${PRIMARY_DOMAIN}`)) {
+    return `https://${PRIMARY_DOMAIN}/#admin`;
+  }
   return `https://admin.${PRIMARY_DOMAIN}`;
 }
 
-export function getPanelBaseUrl(hostname?: string): string {
+export function getPanelBaseUrl(
+  hostname?: string,
+  allowTempHash: boolean = TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN
+): string {
   const host = normalizeHost(
     hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
   );
@@ -97,12 +110,16 @@ export function getPanelBaseUrl(hostname?: string): string {
   if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.localhost')) {
     return 'http://panel.localhost:3000';
   }
+  if (allowTempHash && (host === PRIMARY_DOMAIN || host === `www.${PRIMARY_DOMAIN}`)) {
+    return `https://${PRIMARY_DOMAIN}/#panel`;
+  }
   return `https://panel.${PRIMARY_DOMAIN}`;
 }
 
 export function resolveAppViewFromHash(
   hash?: string,
-  hostname?: string
+  hostname?: string,
+  allowTempHash: boolean = TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN
 ): AppSurface {
   const host = normalizeHost(
     hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
@@ -116,13 +133,20 @@ export function resolveAppViewFromHash(
   if (isPanelDomain(host)) return 'panel';
   if (isAdminDomain(host)) return 'admin';
 
-  // Block #admin and #panel directly on public storefront domain
-  if (host === PRIMARY_DOMAIN || host === `www.${PRIMARY_DOMAIN}`) {
+  const isPrimaryStoreHost = host === PRIMARY_DOMAIN || host === `www.${PRIMARY_DOMAIN}`;
+
+  // Block #admin and #panel directly on public storefront domain unless temporary hash mode is active
+  if (isPrimaryStoreHost && !allowTempHash) {
     return 'storefront';
   }
 
-  // Allow hash switching in AI Studio preview and localhost dev
-  if (isPreviewHostname(host) || host === 'localhost' || host === '127.0.0.1') {
+  // Allow hash switching in AI Studio preview, localhost dev, or temporary primary-domain mode
+  if (
+    isPreviewHostname(host) ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    (isPrimaryStoreHost && allowTempHash)
+  ) {
     if (
       rawHash === '#panel' ||
       rawHash.startsWith('#panel/') ||
@@ -141,7 +165,11 @@ export function resolveAppViewFromHash(
   return 'storefront';
 }
 
-export function redirectIfAppSubdomain(hostname?: string, hash?: string): string | null {
+export function redirectIfAppSubdomain(
+  hostname?: string,
+  hash?: string,
+  allowTempHash: boolean = TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN
+): string | null {
   const host = normalizeHost(
     hostname ?? (typeof window !== 'undefined' ? window.location.hostname : '')
   );
@@ -151,6 +179,7 @@ export function redirectIfAppSubdomain(hostname?: string, hash?: string): string
 
   const rawHash = (hash ?? '').trim().toLowerCase();
   if (host === PRIMARY_DOMAIN || host === `www.${PRIMARY_DOMAIN}`) {
+    if (allowTempHash) return null;
     if (rawHash === '#admin' || rawHash.startsWith('#admin/')) {
       return `https://${PRIMARY_DOMAIN}/`;
     }

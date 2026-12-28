@@ -1,6 +1,12 @@
 export const BRAND_NAME = 'FrioYa';
 export const BRAND_TAGLINE = 'Licorería y Punto Frío Exprés';
 export const PRIMARY_DOMAIN = 'frioya.ai.studio';
+/**
+ * Temporal: habilita https://frioya.ai.studio/#admin (y #panel desde Ops)
+ * mientras se emiten los certificados SSL de los subdominios dedicados.
+ * Cambia a `false` cuando admin.frioya.ai.studio y panel.frioya.ai.studio estén activos.
+ */
+export const TEMP_ALLOW_HASH_ADMIN_ON_PRIMARY_DOMAIN = true;
 export const PREVIEW_PUBLIC_URL =
   'https://ais-pre-smutjxyeizvmgq6hsw7ghu-65680044120.us-east1.run.app';
 export const DEFAULT_TENANT_ID = 'frioya-baq';
