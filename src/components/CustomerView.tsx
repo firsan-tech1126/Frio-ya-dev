@@ -12,10 +12,11 @@ import {
 } from 'lucide-react';
 import { STATIC_PREVIEW_MODE } from '../config/appMode';
 import { CATEGORIES, ORDER_STATUS_META } from '../data/catalog';
-import type { CartItem, CategoryId, Order, Product, Zone } from '../types/store';
+import type { CartItem, CategoryId, Order, Product, ViewMode, Zone } from '../types/store';
 import { formatCOP } from '../utils/format';
 import { HeroCarnavalCarousel } from './HeroCarnavalCarousel';
 import { ProductCard } from './ProductCard';
+import { ViewModeSwitcher } from './ViewModeSwitcher';
 
 interface CustomerViewProps {
   ageVerified: boolean;
@@ -32,6 +33,9 @@ interface CustomerViewProps {
   onUpdateCartQty: (productId: string, withReturnable: boolean, delta: number) => void;
   onOpenCart: () => void;
   onOpenTracking: () => void;
+  viewMode: ViewMode;
+  pendingOrdersCount: number;
+  onChangeViewMode: (mode: ViewMode) => void;
 }
 
 export const CustomerView: React.FC<CustomerViewProps> = ({
@@ -49,6 +53,9 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
   onUpdateCartQty,
   onOpenCart,
   onOpenTracking,
+  viewMode,
+  pendingOrdersCount,
+  onChangeViewMode,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<CategoryId>('todos');
   const [query, setQuery] = useState('');
@@ -310,7 +317,7 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
       </section>
 
       {/* Clean Footer */}
-      <footer className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mt-14 border-t border-white/10 pt-8 pb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-[#a0a0a7]">
+      <footer className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mt-14 border-t border-white/10 pt-8 pb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5 text-xs text-[#a0a0a7]">
         <div>
           <span className="font-extrabold text-[#f4f4f5]">
             Frío<span className="text-[#30e9d4]">YA</span>
@@ -320,6 +327,11 @@ export const CustomerView: React.FC<CustomerViewProps> = ({
           </span>
           <span>Barranquilla Norte y Riomar</span>
         </div>
+        <ViewModeSwitcher
+          viewMode={viewMode}
+          onChangeViewMode={onChangeViewMode}
+          pendingOrdersCount={pendingOrdersCount}
+        />
         <p className="max-w-md leading-relaxed">
           <span className="font-bold text-[#ef1a1a]">+18</span> El exceso de alcohol es perjudicial para la salud. Prohíbese el expendio de bebidas embriagantes a menores de edad.
         </p>

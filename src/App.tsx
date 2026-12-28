@@ -10,6 +10,7 @@ import { OrderTrackingView } from './components/OrderTrackingView';
 import { SplashLoader } from './components/SplashLoader';
 import { StoreAdminPanel } from './components/StoreAdminPanel';
 import { ToastBanner } from './components/ToastBanner';
+import { ViewModeSwitcher } from './components/ViewModeSwitcher';
 import { ZoneModal } from './components/ZoneModal';
 import { STATIC_PREVIEW_MODE } from './config/appMode';
 import { useStoreState, type CreateOrderPayload } from './hooks/useStoreState';
@@ -52,26 +53,27 @@ export default function App() {
   const visibleCartCount = STATIC_PREVIEW_MODE ? 0 : store.cartSummary.itemCount;
   const visibleCartTotal = STATIC_PREVIEW_MODE ? 0 : store.cartSummary.total;
 
+  const handleChangeViewMode = (mode: ViewMode) => {
+    if (STATIC_PREVIEW_MODE) return;
+    setViewMode(mode);
+    if (mode === 'cliente') {
+      setCustomerTab('inicio');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   return (
     <div className="min-h-screen bg-[#0f0f10] text-[#f4f4f5]">
       {showSplash && <SplashLoader onFinish={() => setShowSplash(false)} />}
       <Header
         viewMode={activeViewMode}
-        onChangeViewMode={(mode) => {
-          if (STATIC_PREVIEW_MODE) return;
-          setViewMode(mode);
-          if (mode === 'cliente') {
-            setCustomerTab('inicio');
-          }
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
+        onChangeViewMode={handleChangeViewMode}
         cartItemCount={visibleCartCount}
         cartTotal={visibleCartTotal}
         onOpenCart={() => {
           if (STATIC_PREVIEW_MODE) return;
           setIsCartOpen(true);
         }}
-        pendingOrdersCount={store.pendingOrdersCount}
       />
 
       {!STATIC_PREVIEW_MODE && <ToastBanner toast={store.toast} />}
@@ -137,9 +139,31 @@ export default function App() {
               setCustomerTab('pedidos');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
+            viewMode={activeViewMode}
+            pendingOrdersCount={store.pendingOrdersCount}
+            onChangeViewMode={handleChangeViewMode}
           />
         )}
       </main>
+
+      {(activeViewMode === 'tienda' || activeCustomerTab === 'pedidos') && (
+        <footer className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mt-10 border-t border-white/10 pt-6 pb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-[#a0a0a7]">
+          <div>
+            <span className="font-extrabold text-[#f4f4f5]">
+              Frío<span className="text-[#30e9d4]">YA</span>
+            </span>
+            <span className="mx-2 text-zinc-600" aria-hidden="true">
+              ·
+            </span>
+            <span>Barranquilla Norte y Riomar</span>
+          </div>
+          <ViewModeSwitcher
+            viewMode={activeViewMode}
+            onChangeViewMode={handleChangeViewMode}
+            pendingOrdersCount={store.pendingOrdersCount}
+          />
+        </footer>
+      )}
 
       {/* Modals, Drawers & FrioBot disabled in static preview mode */}
       {!STATIC_PREVIEW_MODE && (
