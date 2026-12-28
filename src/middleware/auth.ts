@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { DEFAULT_TENANT_ID } from '../config/tenant';
+import { DEFAULT_TENANT_ID } from '../config/tenant.ts';
 
 export type AppCheckEnforcement = 'off' | 'log' | 'enforce';
 

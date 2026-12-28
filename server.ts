@@ -10,8 +10,8 @@ import {
   requireAdminIamConfigured,
   requireAppCheck,
   requireBearerHeader,
-} from './src/middleware/auth';
-import { BRAND_NAME, DEFAULT_TENANT_ID, PRIMARY_DOMAIN } from './src/config/tenant';
+} from './src/middleware/auth.ts';
+import { BRAND_NAME, DEFAULT_TENANT_ID, PRIMARY_DOMAIN } from './src/config/tenant.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
