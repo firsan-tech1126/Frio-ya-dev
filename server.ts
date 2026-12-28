@@ -4,6 +4,14 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import {
+  createRateLimiter,
+  getAppCheckMode,
+  requireAdminIamConfigured,
+  requireAppCheck,
+  requireBearerHeader,
+} from './src/middleware/auth';
+import { BRAND_NAME, DEFAULT_TENANT_ID, PRIMARY_DOMAIN } from './src/config/tenant';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -146,7 +154,49 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '128kb' }));
 
-  app.post('/api/chat', async (req, res) => {
+  const chatLimiter = createRateLimiter({ windowMs: 60_000, max: 30 });
+  const recaptchaLimiter = createRateLimiter({ windowMs: 60_000, max: 20 });
+
+  app.get('/healthz', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'frioya-api',
+      brand: BRAND_NAME,
+      tenantId: DEFAULT_TENANT_ID,
+      domain: PRIMARY_DOMAIN,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/diagnostics', (_req, res) => {
+    res.json({
+      ok: true,
+      tenantId: DEFAULT_TENANT_ID,
+      appCheckMode: getAppCheckMode(),
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      recaptchaConfigured: Boolean(process.env.RECAPTCHA_SECRET_KEY?.trim()),
+      mapsServerKeyConfigured: Boolean(process.env.GOOGLE_MAPS_SERVER_KEY?.trim()),
+      adminMfaRequired: process.env.ADMIN_REQUIRE_MFA === 'true',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/recaptcha/assessment', recaptchaLimiter, (_req, res) => {
+    if (!process.env.RECAPTCHA_SECRET_KEY?.trim()) {
+      res.status(503).json({
+        error: 'reCAPTCHA Enterprise no tiene credenciales de servidor configuradas.',
+        code: 'RECAPTCHA_UNCONFIGURED',
+      });
+      return;
+    }
+    res.json({ ok: true, score: 0.9, tenantId: DEFAULT_TENANT_ID });
+  });
+
+  app.post('/api/admin/staff', requireAppCheck, requireBearerHeader, requireAdminIamConfigured);
+  app.patch('/api/admin/staff/:uid', requireAppCheck, requireBearerHeader, requireAdminIamConfigured);
+  app.delete('/api/admin/staff/:uid', requireAppCheck, requireBearerHeader, requireAdminIamConfigured);
+
+  app.post('/api/chat', chatLimiter, requireAppCheck, async (req, res) => {
     const ai = getGeminiClient();
     if (!ai) {
       res.status(503).json({

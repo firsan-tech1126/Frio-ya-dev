@@ -1,10 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { STATIC_PREVIEW_MODE } from '../config/appMode';
+import { useFirebase } from '../contexts/FirebaseContext';
 import {
   BARRANQUILLA_ZONES,
   FREE_DELIVERY_THRESHOLD,
   INITIAL_ORDERS,
   INITIAL_PRODUCTS,
 } from '../data/catalog';
+import {
+  createOrderInFirestore,
+  ensureAndLoadUserState,
+  fetchOrdersFromFirestore,
+  fetchProductsFromFirestore,
+  removeCartItemInFirestore,
+  saveUserPreferences,
+  seedCatalogInFirestore,
+  updateOrderStatusInFirestore,
+  updateProductPriceInFirestore,
+  updateProductStockInFirestore,
+  upsertCartItemInFirestore,
+} from '../services/firestoreStore';
 import type {
   CartItem,
   Order,
@@ -38,6 +53,27 @@ const DEFAULT_STATE: PersistedState = {
   activeOrderId: INITIAL_ORDERS[0].id,
 };
 
+function sanitizeCart(rawCart: unknown): CartItem[] {
+  if (!Array.isArray(rawCart)) return [];
+  const merged = new Map<string, CartItem>();
+  for (const entry of rawCart) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as Partial<CartItem>;
+    if (typeof item.productId !== 'string' || !item.productId.trim()) continue;
+    const qty = Math.floor(Number(item.quantity));
+    if (!Number.isFinite(qty) || qty <= 0) continue;
+    const withReturnable = Boolean(item.withReturnable);
+    const key = `${item.productId}::${withReturnable ? 'ret' : 'std'}`;
+    const prev = merged.get(key);
+    merged.set(key, {
+      productId: item.productId,
+      quantity: Math.min(99, (prev?.quantity ?? 0) + qty),
+      withReturnable,
+    });
+  }
+  return Array.from(merged.values());
+}
+
 function loadState(): PersistedState {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -58,7 +94,7 @@ function loadState(): PersistedState {
         Array.isArray(parsed.products) && parsed.products.length > 0
           ? parsed.products
           : INITIAL_PRODUCTS,
-      cart: Array.isArray(parsed.cart) ? parsed.cart : [],
+      cart: sanitizeCart(parsed.cart),
       orders: Array.isArray(parsed.orders) ? parsed.orders : INITIAL_ORDERS,
       activeOrderId:
         typeof parsed.activeOrderId === 'string' ? parsed.activeOrderId : null,
@@ -78,9 +114,16 @@ export interface CreateOrderPayload {
 }
 
 export function useStoreState() {
+  const { authReady, user, isAdmin } = useFirebase();
   const [state, setState] = useState<PersistedState>(() => loadState());
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [remoteCatalogReady, setRemoteCatalogReady] = useState(false);
   const toastTimer = useRef<number | null>(null);
+  const stateRef = useRef<PersistedState>(state);
+  stateRef.current = state;
+  const remoteActive = !STATIC_PREVIEW_MODE && authReady && Boolean(user);
+  const remoteCartSyncActive = remoteActive && remoteCatalogReady;
+  const currentUid = user?.uid ?? null;
 
   const showToast = useCallback((text: string, tone: ToastTone = 'electric') => {
     const id = Date.now();
@@ -124,6 +167,60 @@ export function useStoreState() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
+  useEffect(() => {
+    if (STATIC_PREVIEW_MODE || !authReady) return;
+    let cancelled = false;
+
+    const hydrateFromFirestore = async () => {
+      try {
+        const remoteProducts = await fetchProductsFromFirestore(isAdmin);
+        if (!cancelled && remoteProducts.length > 0) {
+          setRemoteCatalogReady(true);
+          setState((prev) => ({ ...prev, products: remoteProducts }));
+        }
+      } catch {
+        // Fallback to local catalog when catalog read fails
+      }
+
+      if (!currentUid || !user) return;
+
+      try {
+        const remoteUser = await ensureAndLoadUserState(
+          currentUid,
+          user.displayName || 'Cliente FrioYa',
+          {
+            selectedZoneId: DEFAULT_STATE.selectedZoneId,
+            savedAddress: DEFAULT_STATE.savedAddress,
+          }
+        );
+        const remoteOrders = await fetchOrdersFromFirestore(currentUid, isAdmin);
+        if (!cancelled) {
+          setState((prev) => ({
+            ...prev,
+            ageVerified: remoteUser.ageVerified,
+            selectedZoneId: BARRANQUILLA_ZONES.some(
+              (z) => z.id === remoteUser.selectedZoneId
+            )
+              ? remoteUser.selectedZoneId
+              : prev.selectedZoneId,
+            savedAddress: remoteUser.savedAddress || prev.savedAddress,
+            cart: remoteUser.cart,
+            orders: remoteOrders.length > 0 ? remoteOrders : prev.orders,
+            activeOrderId:
+              remoteUser.activeOrderId ?? remoteOrders[0]?.id ?? prev.activeOrderId,
+          }));
+        }
+      } catch {
+        // Keep local state if remote hydration fails
+      }
+    };
+
+    void hydrateFromFirestore();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, currentUid, isAdmin, user]);
+
   const selectedZone = useMemo(
     () =>
       BARRANQUILLA_ZONES.find((z) => z.id === state.selectedZoneId) ??
@@ -140,9 +237,16 @@ export function useStoreState() {
         selectedZoneId: zoneId,
         savedAddress: address !== undefined && address.trim() ? address.trim() : prev.savedAddress,
       }));
+      if (remoteActive && currentUid) {
+        void saveUserPreferences(currentUid, {
+          ageVerified: true,
+          selectedZoneId: zoneId,
+          savedAddress: address !== undefined && address.trim() ? address.trim() : undefined,
+        }).catch(() => {});
+      }
       showToast(`Cobertura activa en ${zone.name} · ${zone.etaMin}-${zone.etaMax} min`, 'mint');
     },
-    [showToast]
+    [showToast, remoteActive, currentUid]
   );
 
   const setZone = useCallback(
@@ -153,16 +257,34 @@ export function useStoreState() {
         selectedZoneId: zoneId,
         savedAddress: address !== undefined && address.trim() ? address.trim() : prev.savedAddress,
       }));
+      if (remoteActive && currentUid) {
+        void saveUserPreferences(currentUid, {
+          ageVerified: state.ageVerified,
+          selectedZoneId: zoneId,
+          savedAddress: address !== undefined && address.trim() ? address.trim() : undefined,
+        }).catch(() => {});
+      }
       showToast(`Zona actualizada: ${zone.name}`, 'ice');
     },
-    [showToast]
+    [showToast, remoteActive, currentUid, state.ageVerified]
   );
 
   const addToCart = useCallback(
     (productId: string, withReturnable = false) => {
-      const product = state.products.find((p) => p.id === productId);
+      const snapshot = stateRef.current;
+      const product = snapshot.products.find((p) => p.id === productId);
       if (!product || !product.inStock) return;
       const effectiveReturnable = product.isReturnable ? withReturnable : false;
+
+      const existingItem = snapshot.cart.find(
+        (item) =>
+          item.productId === productId && item.withReturnable === effectiveReturnable
+      );
+      if (existingItem && existingItem.quantity >= 99) {
+        showToast('Cantidad máxima alcanzada (99 unidades)', 'coral');
+        return;
+      }
+      const nextQty = Math.min(99, (existingItem?.quantity ?? 0) + 1);
 
       setState((prev) => {
         const existingIndex = prev.cart.findIndex(
@@ -173,7 +295,7 @@ export function useStoreState() {
           const nextCart = [...prev.cart];
           nextCart[existingIndex] = {
             ...nextCart[existingIndex],
-            quantity: nextCart[existingIndex].quantity + 1,
+            quantity: Math.min(99, nextCart[existingIndex].quantity + 1),
           };
           return { ...prev, cart: nextCart };
         }
@@ -186,6 +308,14 @@ export function useStoreState() {
         };
       });
 
+      if (remoteCartSyncActive && currentUid) {
+        void upsertCartItemInFirestore(currentUid, {
+          productId,
+          quantity: nextQty,
+          withReturnable: effectiveReturnable,
+        }).catch(() => {});
+      }
+
       showToast(
         effectiveReturnable
           ? `Agregado con retornable: ${product.name}`
@@ -193,34 +323,63 @@ export function useStoreState() {
         effectiveReturnable ? 'mint' : 'electric'
       );
     },
-    [state.products, showToast]
+    [showToast, remoteCartSyncActive, currentUid]
   );
 
   const updateCartQuantity = useCallback(
     (productId: string, withReturnable: boolean, delta: number) => {
+      const snapshot = stateRef.current;
+      const existingItem = snapshot.cart.find(
+        (item) => item.productId === productId && item.withReturnable === withReturnable
+      );
+      if (!existingItem) return;
+      const nextQty = Math.min(99, existingItem.quantity + delta);
+
       setState((prev) => {
         const nextCart = prev.cart
           .map((item) => {
             if (item.productId === productId && item.withReturnable === withReturnable) {
-              return { ...item, quantity: item.quantity + delta };
+              return { ...item, quantity: Math.min(99, item.quantity + delta) };
             }
             return item;
           })
           .filter((item) => item.quantity > 0);
         return { ...prev, cart: nextCart };
       });
+
+      if (remoteCartSyncActive && currentUid) {
+        if (nextQty <= 0) {
+          void removeCartItemInFirestore(currentUid, productId, withReturnable).catch(() => {});
+        } else {
+          void upsertCartItemInFirestore(currentUid, {
+            productId,
+            quantity: nextQty,
+            withReturnable,
+          }).catch(() => {});
+        }
+      }
     },
-    []
+    [remoteCartSyncActive, currentUid]
   );
 
   const toggleCartItemReturnable = useCallback(
     (productId: string, currentWithReturnable: boolean) => {
       const nextFlag = !currentWithReturnable;
+      const snapshot = stateRef.current;
+      const target = snapshot.cart.find(
+        (i) => i.productId === productId && i.withReturnable === currentWithReturnable
+      );
+      if (!target) return;
+      const mergedTarget = snapshot.cart.find(
+        (i) => i.productId === productId && i.withReturnable === nextFlag
+      );
+      const mergedQty = Math.min(99, (mergedTarget?.quantity ?? 0) + target.quantity);
+
       setState((prev) => {
-        const target = prev.cart.find(
+        const currentTarget = prev.cart.find(
           (i) => i.productId === productId && i.withReturnable === currentWithReturnable
         );
-        if (!target) return prev;
+        if (!currentTarget) return prev;
         const filtered = prev.cart.filter(
           (i) => !(i.productId === productId && i.withReturnable === currentWithReturnable)
         );
@@ -230,13 +389,25 @@ export function useStoreState() {
         if (mergeIndex >= 0) {
           filtered[mergeIndex] = {
             ...filtered[mergeIndex],
-            quantity: filtered[mergeIndex].quantity + target.quantity,
+            quantity: Math.min(99, filtered[mergeIndex].quantity + currentTarget.quantity),
           };
         } else {
-          filtered.push({ ...target, withReturnable: nextFlag });
+          filtered.push({
+            ...currentTarget,
+            quantity: Math.min(99, currentTarget.quantity),
+            withReturnable: nextFlag,
+          });
         }
         return { ...prev, cart: filtered };
       });
+      if (remoteCartSyncActive && currentUid) {
+        void removeCartItemInFirestore(currentUid, productId, currentWithReturnable).catch(() => {});
+        void upsertCartItemInFirestore(currentUid, {
+          productId,
+          quantity: mergedQty,
+          withReturnable: nextFlag,
+        }).catch(() => {});
+      }
       showToast(
         nextFlag
           ? 'Envase retornable activado: ahorro aplicado'
@@ -244,7 +415,7 @@ export function useStoreState() {
         nextFlag ? 'mint' : 'ice'
       );
     },
-    [showToast]
+    [showToast, remoteCartSyncActive, currentUid]
   );
 
   const cartSummary = useMemo(() => {
@@ -342,6 +513,7 @@ export function useStoreState() {
         courierName,
       };
 
+      const cartSnapshot = [...state.cart];
       setState((prev) => ({
         ...prev,
         savedAddress: payload.address.trim(),
@@ -350,10 +522,18 @@ export function useStoreState() {
         activeOrderId: newOrder.id,
       }));
 
+      if (remoteActive && currentUid) {
+        void createOrderInFirestore(currentUid, newOrder, cartSnapshot).catch(() => {});
+        void saveUserPreferences(currentUid, {
+          activeOrderId: newOrder.id,
+          savedAddress: payload.address.trim(),
+        }).catch(() => {});
+      }
+
       showToast(`Pedido ${newOrder.id} confirmado · Alistando frío`, 'mint');
       return newOrder;
     },
-    [cartSummary, selectedZone, state.orders.length, showToast]
+    [cartSummary, selectedZone, state.orders.length, state.cart, showToast, remoteActive, currentUid]
   );
 
   const updateOrderStatus = useCallback(
@@ -370,6 +550,9 @@ export function useStoreState() {
             : order
         ),
       }));
+      if (remoteActive && isAdmin) {
+        void updateOrderStatusInFirestore(orderId, nextStatus).catch(() => {});
+      }
       const labels: Record<OrderStatus, string> = {
         recibido: 'Recibido',
         alistando: 'Alistando frío',
@@ -381,7 +564,7 @@ export function useStoreState() {
         nextStatus === 'entregado' ? 'mint' : 'ice'
       );
     },
-    [showToast]
+    [showToast, remoteActive, isAdmin]
   );
 
   const toggleProductStock = useCallback(
@@ -395,6 +578,9 @@ export function useStoreState() {
             : product
         ),
       }));
+      if (remoteActive && isAdmin && target) {
+        void updateProductStockInFirestore(productId, !target.inStock).catch(() => {});
+      }
       if (target) {
         showToast(
           target.inStock
@@ -404,28 +590,45 @@ export function useStoreState() {
         );
       }
     },
-    [state.products, showToast]
+    [state.products, showToast, remoteActive, isAdmin]
   );
 
   const updateProductPrice = useCallback(
     (productId: string, nextPrice: number) => {
       if (!Number.isFinite(nextPrice) || nextPrice < 1000) return;
+      const rounded = Math.round(nextPrice);
       setState((prev) => ({
         ...prev,
         products: prev.products.map((product) =>
           product.id === productId
-            ? { ...product, price: Math.round(nextPrice) }
+            ? { ...product, price: rounded }
             : product
         ),
       }));
+      if (remoteActive && isAdmin) {
+        void updateProductPriceInFirestore(productId, rounded).catch(() => {});
+      }
       showToast('Precio actualizado en tiempo real', 'mint');
     },
-    [showToast]
+    [showToast, remoteActive, isAdmin]
   );
 
-  const setActiveOrderId = useCallback((orderId: string | null) => {
-    setState((prev) => ({ ...prev, activeOrderId: orderId }));
-  }, []);
+  const setActiveOrderId = useCallback(
+    (orderId: string | null) => {
+      setState((prev) => ({ ...prev, activeOrderId: orderId }));
+      if (remoteActive && currentUid && orderId) {
+        void saveUserPreferences(currentUid, { activeOrderId: orderId }).catch(() => {});
+      }
+    },
+    [remoteActive, currentUid]
+  );
+
+  const seedCatalog = useCallback(async () => {
+    if (!remoteActive || !isAdmin) return;
+    await seedCatalogInFirestore(INITIAL_PRODUCTS);
+    setRemoteCatalogReady(true);
+    showToast('Catálogo sincronizado con Firestore', 'mint');
+  }, [remoteActive, isAdmin, showToast]);
 
   const resetDemo = useCallback(() => {
     setState(DEFAULT_STATE);
@@ -473,6 +676,7 @@ export function useStoreState() {
     toggleProductStock,
     updateProductPrice,
     setActiveOrderId,
+    seedCatalog,
     resetDemo,
   };
 }

@@ -50,8 +50,8 @@ export const Header: React.FC<HeaderProps> = ({
         />
       </div>
 
-      <div className="relative z-10 mx-auto flex h-full max-w-7xl items-center justify-between gap-2 sm:gap-8 px-3 sm:px-6 lg:px-8">
-        {/* Zone 1: Official FrioYa visual logo */}
+      <div className="relative z-10 mx-auto flex h-full max-w-7xl items-center justify-end gap-2 sm:gap-8 px-3 sm:px-6 lg:px-8">
+        {/* Centered official FrioYa visual logo */}
         <button
           type="button"
           onClick={() => {
@@ -61,7 +61,7 @@ export const Header: React.FC<HeaderProps> = ({
           aria-disabled={STATIC_PREVIEW_MODE || undefined}
           tabIndex={STATIC_PREVIEW_MODE ? -1 : undefined}
           aria-label="FrioYa — Inicio"
-          className={`group inline-flex items-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#30e9d4] rounded-xl transition-transform duration-200 ${
+          className={`group absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 inline-flex items-center whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#30e9d4] rounded-xl transition-transform duration-200 ${
             STATIC_PREVIEW_MODE
               ? 'cursor-default'
               : 'cursor-pointer hover:scale-[1.04] active:scale-[0.96]'
@@ -74,8 +74,8 @@ export const Header: React.FC<HeaderProps> = ({
           />
         </button>
 
-        {/* Zone 2: Single primary action (view switcher moved to footer) */}
-        <div className="flex items-center shrink-0">
+        {/* Right: Single primary action (view switcher moved to footer) */}
+        <div className="relative z-10 flex items-center shrink-0">
           {viewMode === 'cliente' ? (
             <button
               type="button"

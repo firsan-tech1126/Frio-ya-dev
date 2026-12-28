@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Minus, Plus, RotateCcw, ShoppingBag, Truck, X } from 'lucide-react';
 import { FREE_DELIVERY_THRESHOLD } from '../data/catalog';
 import type { Product, Zone } from '../types/store';
@@ -53,6 +53,22 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   onQuickAdd,
   onProceedCheckout,
 }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const cartIds = new Set(detailed.map((item) => item.productId));
@@ -60,24 +76,31 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     (product) => product.crossSell && product.inStock && !cartIds.has(product.id)
   );
 
-  const progressPct = Math.min(100, (subtotal / FREE_DELIVERY_THRESHOLD) * 100);
+  const progressPct =
+    FREE_DELIVERY_THRESHOLD > 0
+      ? Math.max(0, Math.min(100, (subtotal / FREE_DELIVERY_THRESHOLD) * 100))
+      : 100;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-stretch sm:justify-end bg-black/75 backdrop-blur-md animate-fade-in"
+      className="fixed inset-0 z-50 flex flex-col justify-end sm:flex-row sm:items-stretch sm:justify-end bg-black/75 backdrop-blur-md animate-fade-in"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cart-drawer-title"
     >
-      <div className="hidden sm:block flex-1" onClick={onClose} aria-hidden="true" />
-      <aside className="glass-surface-strong relative flex max-h-[92vh] sm:max-h-none sm:h-full w-full sm:max-w-md flex-col rounded-t-3xl sm:rounded-none sm:border-y-0 sm:border-r-0 text-[#f4f4f5] animate-sheet-up sm:animate-drawer-left">
+      <div
+        className="flex-1 cursor-pointer"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <aside className="glass-surface-strong relative flex max-h-[88dvh] sm:max-h-none sm:h-full w-full sm:max-w-md flex-col rounded-t-3xl sm:rounded-none sm:border-y-0 sm:border-r-0 text-[#f4f4f5] animate-sheet-up sm:animate-drawer-left overflow-hidden">
         {/* Grab handle on mobile */}
-        <div className="flex justify-center pt-2.5 sm:hidden" aria-hidden="true">
+        <div className="flex justify-center pt-2.5 sm:hidden shrink-0" aria-hidden="true">
           <span className="h-1.5 w-10 rounded-full bg-white/20" />
         </div>
 
         {/* Drawer Header */}
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4 shrink-0">
           <div>
             <h2 id="cart-drawer-title" className="text-lg font-extrabold">
               Tu carrito
@@ -97,7 +120,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-6">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-6">
           {detailed.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-14 text-center">
               <div className="glass-surface mb-4 flex h-14 w-14 items-center justify-center rounded-2xl">
@@ -192,11 +215,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                             </span>
                             <button
                               type="button"
+                              disabled={item.quantity >= 99}
                               aria-label={`Aumentar cantidad de ${item.product.name}`}
                               onClick={() =>
                                 onUpdateQty(item.productId, item.withReturnable, 1)
                               }
-                              className="flex h-10 w-10 items-center justify-center text-[#a0a0a7] hover:text-white cursor-pointer"
+                              className="flex h-10 w-10 items-center justify-center text-[#a0a0a7] hover:text-white disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <Plus className="h-3.5 w-3.5" />
                             </button>
@@ -302,7 +326,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
         {/* Sticky Footer Summary with subtle radial halo */}
         {detailed.length > 0 && (
-          <div className="relative border-t border-white/10 bg-[#0f0f10]/90 px-5 py-4 pb-safe space-y-3 overflow-hidden">
+          <div className="relative shrink-0 border-t border-white/10 bg-[#0f0f10]/90 px-5 py-4 pb-safe space-y-3 overflow-hidden">
             <div
               className="pointer-events-none absolute -bottom-10 right-0 h-28 w-56 rounded-full opacity-25 blur-2xl"
               style={{ background: 'radial-gradient(circle, #ff6800 0%, transparent 70%)' }}

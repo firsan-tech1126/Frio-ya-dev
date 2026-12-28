@@ -1,0 +1,164 @@
+# Prompt Maestro: Clonar y Refactorizar `admin` + `panel` (Arquitectura PWA SaaS) para FrioYa (Q-Commerce estilo TaDa)
+
+## 1. Contexto, identidad y aislamiento
+Debes clonar y refactorizar en este proyecto toda la arquitectura de operación, dirección, seguridad y despliegue de `admin.firsan.co` y `panel.firsan.co`, adaptándola por completo al modelo **Q-Commerce / Quick Commerce** estilo **TaDa**.
+
+Usa exactamente esta configuración de proyecto:
+- **Marca visible (`BRAND_NAME`)**: **`FrioYa`** (mantener `metadata.json` sin renombrarlo aunque indique *La Cava Fría*, pero toda la interfaz visible, títulos, correos y etiquetas deben usar **FrioYa**).
+- **Dominio principal**: **`frioya.ai.studio`**
+- **URL pública de vista previa actual**: `https://ais-pre-smutjxyeizvmgq6hsw7ghu-65680044120.us-east1.run.app`
+- **Tenant ID unificado (`DEFAULT_TENANT_ID`)**: **`frioya-baq`** (aún no existe en código ni en Firebase: créalo y úsalo de forma **única y consistente** en frontend, backend, Custom Claims, Firestore, Storage y telemetría).
+- **Firebase `projectId`**: `cs-poc-qyqwxhd71bpoh0kmrz1j5ea`
+
+### Reglas críticas de aislamiento (mismo `projectId` de Firebase)
+- Como `projectId` se comparte, **nunca** mezcles datos, reglas, cachés ni sesiones con otros tenants:
+  - Todas las claves de `localStorage` / `IndexedDB` deben usar prefijo `frioya_` (p. ej., `frioya_panel_board_v1`, `frioya_admin_shell_v1`).
+  - Todas las rutas de Cloud Storage deben aislarse bajo `r/frioya-baq/{ownerUid}/{orderId}/{sha256}.{ext}` y activos públicos bajo `p/frioya-baq/...`.
+  - Si se usa una base de datos Firestore nombrada dedicada para FrioYa, mantenla separada y referenciada desde configuración; además, valida siempre `tenantId == 'frioya-baq'` en Custom Claims, middleware y reglas.
+- No dejes ningún string residual (`firsan`, `firsan-baq`, `firsan-sas`, `firsan.co`, `La Cava Fría` en UI visible).
+
+### Modelo de negocio Q-Commerce (lógica TaDa)
+- Entrega ultrarrápida con SLA objetivo de **15 a 35 minutos** desde dark stores / micro-hubs / tiendas aliadas en Barranquilla.
+- Catálogo corto de alta rotación: bebidas frías listas para tomar, packs/combos, hielo, snacks, conveniencia y productos con **envase retornable** (control de depósito, intercambio de botellas/canastas y saldo de envases por cliente).
+- Operación por **dark stores / zonas de cobertura** con radios dinámicos (2–5 km), franjas horarias pico, tarifas dinámicas y disponibilidad en tiempo real por hub.
+- Despacho ágil con **riders/motorizados** (asignación rápida, batching corto de 2–3 pedidos en el mismo corredor, tracking GPS y confirmación de entrega/retornables).
+
+---
+
+## 2. Arquitectura Multisite y Enrutamiento por Subdominio / Preview
+Prepara la estructura de 3 superficies desde un mismo build PWA (`vite` + `vite-plugin-pwa`) compatible tanto con subdominios dedicados como con la vista previa en `*.run.app`:
+
+1. **`frioya.ai.studio` (`target: storefront`)**: PWA cliente (compra ultrarrápida, combos fríos, retornables, tracking en vivo).
+2. **`admin.frioya.ai.studio` (`target: ops`)**: Consola operativa diaria (`AdminDashboard` + `AdminShell`).
+3. **`panel.frioya.ai.studio` (`target: panel`)**: Centro de dirección, gobernanza y plataforma (`PanelControlHub`), estrictamente aislado para rol `admin`.
+
+### Reglas de `domainRouting.ts`
+- Helpers explícitos con allowlist exacta (sin comodines amplios): `isAdminDomain`, `isPanelDomain`, `isStoreDomain`, `getStoreBaseUrl`, `getAdminBaseUrl`, `getPanelBaseUrl`, `redirectIfAppSubdomain`, `resolveAppViewFromHash`.
+- Hosts permitidos para `admin`: `admin.frioya.ai.studio`, `www.admin.frioya.ai.studio`, `admin.localhost`, `admin.127.0.0.1`.
+- Hosts permitidos para `panel`: `panel.frioya.ai.studio`, `www.panel.frioya.ai.studio`, `panel.localhost`.
+- **Compatibilidad con vista previa (`ais-pre-smutjxyeizvmgq6hsw7ghu-65680044120.us-east1.run.app` y `ais-dev-*`)**:
+  - **No** ejecutes redirecciones automáticas fuera de la vista previa hacia `frioya.ai.studio`, `admin.frioya.ai.studio` ni `panel.frioya.ai.studio` cuando el hostname termine en `.run.app` de AI Studio.
+  - En producción pública (`frioya.ai.studio`), bloquea `#admin` y `#panel` en el storefront y redirige al catálogo.
+  - En `ais-dev-*` / `ais-pre-*`, permite probar `#admin` y `#panel` **únicamente** si el usuario pasa la validación estricta de sesión, `emailVerified` y Custom Claims (`tenantId === 'frioya-baq'` + rol autorizado).
+- En `AdminRouteGuard.tsx`:
+  - En `admin.frioya.ai.studio`, si no hay sesión autorizada, renderiza el login interno de administración (nunca redirige al storefront).
+  - Fuera del subdominio admin, exige `emailVerified`, `canAccessAdmin` y `approvalStatus === 'aprobado'`.
+- Cabeceras obligatorias en `firebase.multisite.json`:
+  - `ops` y `panel`: `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow, noarchive`, `frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security`, `Cross-Origin-Opener-Policy: same-origin-allow-popups` y `Content-Security-Policy` ajustada a `frioya.ai.studio`, `*.frioya.ai.studio`, `*.run.app` y pasarelas de pago.
+  - Cache largo inmutable para `/assets/**` y `no-cache, no-store, must-revalidate` para `index.html`, `sw.js`, `manifest.webmanifest` y `version.json`.
+  - Rewrites: `/api/payments/**`, `/api/logistics/**`, `/api/ai/**`, `/api/**`, `/healthz` hacia los servicios backend antes del fallback `** -> /index.html`.
+
+---
+
+## 3. Sistema `admin.frioya.ai.studio` (Shell y Módulos Q-Commerce)
+
+### 3.1 Shell responsivo (`src/components/admin/shell/`)
+- `AdminShell.tsx`:
+  - Escritorio (`lg:`): CSS Grid con barra lateral colapsable (`240px` / `68px`), lista contextual maestra opcional (`300px`) y área de trabajo (`minmax(0, 1fr)`).
+  - Móvil: alternancia `list` / `detail`, barra inferior fija (`AdminBottomNav.tsx`: `Inicio`, `Pedidos`, `Inventario`, `Clientes`, `Más`) y drawer nativo `<dialog>` para accesos secundarios.
+  - Indicador de sincronización (`firestore_admin` / `local` / API degradada), cambio de tema claro/oscuro (`@custom-variant dark (&:where(.dark, .dark *));`) y reset de scroll al cambiar de tab.
+- `AdminShellContext.tsx`: tab activa, sidebar colapsado, pane móvil y sheet "Más".
+- `ContextListPanel.tsx`: panel maestro filtrable/buscable para tabs en `CONTEXT_LIST_TABS` (`orders`, `inventory`, `dispatch`, `crm`).
+- `adminNavConfig.ts`: áreas, ítems, badges, colores semánticos y control de visibilidad por rol (`canViewNavItem`, `canAccessTab`, `getVisibleNavAreas`).
+
+### 3.2 Roles RBAC (`AdminRole`) para FrioYa
+Mantén los 5 identificadores base gobernados por **Firebase Custom Claims** (`role`, `tenantId: 'frioya-baq'`, `hubIds`):
+- `admin` (**Superadmin**): acceso total a `admin` y `panel`.
+- `admin_ops` (**Dark Store Manager / Ops**): pedidos, picking, despacho, inventario por hub, kardex, fotos, CRM, soporte y analítica.
+- `gestor_comercial` (**Comercial / Growth & Promos**): pedidos, combos/catálogo, precios dinámicos, cupones/flash sales, fotos, CRM, analítica y tablero de proyectos.
+- `conductor_flota` (**Rider / Flota**): despachos asignados, rutas cortas, entrega, recaudo contraentrega y registro de envases retornables recibidos.
+- `soporte` (**Soporte CX**): pedidos, CRM y atención en vivo (demoras SLA, producto tibio/incompleto, reembolsos/cupones).
+
+### 3.3 Módulos del área `admin` (clonar y refactorizar)
+Mantén las 4 áreas (`operaciones`, `catalogo`, `comercial`, `plataforma` con enlaces hacia `panel`):
+
+1. **`home` (`AdminHomeHub.tsx`) — Inicio Operativo**
+   - KPIs en tiempo real por dark store: pedidos activos, pedidos/hora, tiempo promedio de picking, tiempo promedio de entrega, % cumplimiento SLA (≤ 30 min), pedidos en riesgo de atraso, quiebres de stock críticos y riders disponibles.
+2. **`orders` (`OrdersTab.tsx`, `OrderDetailModal.tsx`, `CreateOrderModal.tsx`, `PosTicketTemplate.tsx`) — Pedidos y Picking (KDS)**
+   - Estados Q-Commerce: `nuevo` → `aceptado` → `en_picking` → `listo_para_rider` → `en_camino` → `entregado` (y `cancelado` / `incidencia`).
+   - Cronómetro **SLA regresivo** visible en lista y detalle (verde / ámbar / rojo al acercarse al límite).
+   - Checklist rápido de **cadena de frío** en picking y control de **envases retornables** (cantidad esperada a recoger vs. depósito cobrado).
+   - Ticket térmico compacto (`PosTicketTemplate`) y creación manual de pedido asistido.
+3. **`dispatch` (`DispatchTab.tsx`) — Despachos, Dark Stores y Riders**
+   - Asignación rápida de pedidos `listos_para_rider` a motorizados por proximidad/hub y batching corto (máx. 2–3 pedidos en el mismo corredor).
+   - Gestión de zonas/radios de cobertura por dark store en Barranquilla, tarifa dinámica (normal, lluvia, hora pico, noche) y ETA.
+   - Búfer GPS offline (IndexedDB), telemetría throttled (30–60 s o ≥ 75 m) y prueba de entrega (OTP / foto / registro de retornables).
+4. **`inventory` (`InventoryTab.tsx`, `ProductEditorModal.tsx`, `StockAdjustModal.tsx`, `CsvImportModal.tsx`, `CategoryManagerPanel.tsx`) — Catálogo, Combos y Dark Stores**
+   - Inventario multi-hub (**stock por dark store**, stock reservado en carritos/picking, alerta mínima y pausa automática al agotarse).
+   - Campos Q-Commerce por SKU/variante: indicador **frío/temperatura**, **retornable** (tipo de envase y valor de depósito COP), **pack/combo** (receta que descuenta componentes), restricción **+18** (si aplica bebidas alcohólicas), prioridad de exhibición y ventana horaria.
+   - Importación masiva CSV, categorías/subcategorías y ajuste rápido con motivo obligatorio.
+5. **`kardex` (`KardexTab.tsx`) — Kardex y Envases Retornables**
+   - Trazabilidad inmutable de entradas, salidas, transferencias entre hubs, mermas/roturas y **balance de envases retornables/canastas** (entregados vs. recuperados vs. pendientes).
+6. **`visual_content` (`VisualContentTab.tsx`, `MissingPhotosPanel.tsx`, `NanoBananaImageStudioModal.tsx`) — Contenido Visual**
+   - Auditoría de SKUs y combos sin foto, optimización WebP y estudio visual asistido en lote para packs, hielo y promos flash.
+7. **`crm` (`CrmPluginTab.tsx` + `src/microkernel/kernel.ts` & `crmPlugin.ts`) — CRM Clientes**
+   - Recurrencia (frecuencia, ticket promedio, franja/día favorito, categoría top), direcciones con `place_id` persistente y caché temporal ≤ 30 días, segmentación (nuevo, frecuente, VIP, riesgo churn) y **saldo de envases retornables / cupones**.
+8. **`support_microservice` (`SupportMicroserviceTab.tsx`) — Soporte & Chat CX**
+   - Tickets y chat en vivo enlazados al número de pedido, alertas de retraso SLA, tipificación de incidencias Q-Commerce (demora, faltante, temperatura, retornables, pago) y escalado a WhatsApp.
+9. **`analytics` (`AnalyticsTab.tsx`) — Analítica Q-Commerce**
+   - GMV, ticket promedio, margen bruto estimado, velocidad de SKU por hub, % SLA cumplido, picking vs. entrega, cancelaciones por quiebre y heatmap por hora/zona.
+10. **Área `plataforma` (enlaces externos hacia `panel`)**
+    - `panel_priority` → `panel.frioya.ai.studio/#proyectos` (o `#panel` en preview)
+    - `panel_permissions` → `panel.frioya.ai.studio/#permisos` (solo `admin`)
+    - `panel_version` → `panel.frioya.ai.studio/#versiones` (solo `admin`)
+    - `panel_server_health` → `panel.frioya.ai.studio/#servidor` (solo `admin`)
+
+---
+
+## 4. Sistema `panel.frioya.ai.studio` (Gobernanza, Proyectos y Plataforma)
+Clona `src/components/panel/`:
+- `PanelControlHub.tsx`: acceso **exclusivo** para `admin` con `emailVerified === true` y `tenantId === 'frioya-baq'`, verificación de frescura de sesión (`auth_time` / reautenticación con Google), soporte opcional de MFA, estado de API y enlaces de retorno a `admin` y storefront.
+- `PanelAuthGate.tsx`: gate de autenticación aislado con mensajes claros si la cuenta no es superadmin, pertenece a otro tenant o requiere reautenticación reciente.
+- `panel.css`: estilos aislados con soporte `system` / `light` / `dark`.
+- 4 secciones enrutadas por hash:
+  1. **`#proyectos` (`PanelPriorityBoard.tsx`, `PanelTaskModal.tsx`, `panelStore.ts`)**:
+     - Vistas: **Matriz Eisenhower 2×2** (`Q1..Q4` + sin clasificar), **Tabla**, **Kanban** y **Revisión semanal**.
+     - Abstracción `PanelStoreAdapter` (respaldo local con clave `frioya_panel_board_v1` + sincronización servidor/Firestore scoped por `frioya-baq` con manejo de `REAUTH_REQUIRED` / `MFA_REQUIRED`).
+     - Frentes Q-Commerce: `Dark Stores & SLA`, `Flota & Riders`, `Catálogo & Retornables`, `App FrioYa & Promos`, `Infraestructura & Seguridad`.
+  2. **`#permisos` (`PermissionsTab.tsx`)**:
+     - Gestión RBAC de staff y solicitudes pendientes para `frioya-baq`.
+     - **Seguridad obligatoria**: nunca crear cuentas ni contraseñas desde el navegador; toda alta, edición de rol/hub, activación o revocación debe ir por endpoints de servidor (`POST/PATCH/DELETE /api/admin/staff`) protegidos con `requireStrictAdmin` y Custom Claims (`tenantId: 'frioya-baq'`).
+  3. **`#versiones` (`VersionControlTab.tsx` + `versionRegistryService.ts`)**:
+     - Control semver, registro de publicaciones, canales y actualización controlada del Service Worker PWA.
+  4. **`#servidor` (`ServerDiagnosticsTab.tsx`)**:
+     - Sondas en vivo (`/healthz` y `/api/**`), detección de respuestas HTML indebidas por rewrites rotos, estado de App Check, Cloud Run, Google Maps, pasarelas de pago y dominios de FrioYa.
+
+---
+
+## 5. Seguridad Zero-Trust, Backend y Datos
+Replica íntegramente los controles de seguridad:
+- **Middleware (`src/middleware/auth.ts` + `src/utils/strictAuthPolicy.ts`)**:
+  - `verifyIdToken(token, true)` para rechazar tokens revocados y cuentas deshabilitadas.
+  - Verificación explícita de `tenantId === 'frioya-baq'` en Custom Claims para rutas administrativas y operativas.
+  - `requireAppCheck` con modos `enforce` / `log` / `off` vía `APP_CHECK_ENFORCEMENT`.
+  - `requireStrictAdmin` para mutaciones críticas (`auth_time`, MFA opcional vía `ADMIN_REQUIRE_MFA` y `ADMIN_STRICT_ALL_ROUTES`).
+  - Límite de tasa en endpoints sensibles y `POST /api/recaptcha/assessment` *fail-closed* (`503` si faltan credenciales de servidor).
+- **Reglas Firebase (`firestore.rules` y `storage.rules`)**:
+  - Default deny, aislamiento estricto por `tenantId == 'frioya-baq'` y validación de Custom Claims (`isAdmin`, `isStaff`, `role`).
+  - Comprobantes/soportes en Storage: `r/frioya-baq/{ownerUid}/{orderId}/{sha256}.{ext}` (MIME WebP/PDF/PNG/JPG, ≤ 5 MB).
+  - Secretos únicamente en Secret Manager / `process.env` de servidor (nunca prefijo `VITE_` para llaves privadas ni webhooks).
+- **Persistencia, mapas, pagos y cumplimiento**:
+  - Firestore offline-first (`persistentLocalCache`).
+  - Google Maps Platform cumpliendo ToS: persistir `place_id`; `lat/lng` geocodificado en caché server-only con `expireAt ≤ 30 días` + SHA-256.
+  - Pagos desacoplados con webhooks firmados, `Idempotency-Key` y validación total en servidor (precios, promos, envío dinámico y depósitos de retornables).
+  - Push FCM para nuevo pedido, riesgo SLA y tracking al cliente.
+  - Cumplimiento legal en Colombia: Habeas Data (Ley 1581 de 2012), Términos y Condiciones y validación +18 donde aplique.
+
+---
+
+## 6. Convenciones, Pruebas y Orden de Ejecución
+- **Stack**: React + TypeScript estricto + Vite + Tailwind CSS v4 (`@import "tailwindcss";` + `@custom-variant dark (&:where(.dark, .dark *));`) + `lucide-react`.
+- **Dual-theme completo**: pares claro/oscuro en todas las superficies, bordes y textos (sin hacks `!important`).
+- **Ergonomía**: controles táctiles ≥ 44–48 px en vistas de rider/picking, `tabular-nums` en cifras (precios, SLA, stock, KPIs), etiquetas limpias de una línea.
+- **Pruebas unitarias obligatorias**:
+  - `domainRouting` para `frioya.ai.studio`, `admin.frioya.ai.studio`, `panel.frioya.ai.studio` y preview `ais-pre-smutjxyeizvmgq6hsw7ghu-65680044120.us-east1.run.app`.
+  - Matriz RBAC (5 roles + validación `tenantId: 'frioya-baq'`) y `strictAuthPolicy`.
+  - Cálculo de SLA Q-Commerce, tarifa dinámica por zona y balance de envases retornables.
+  - `firebaseAppCheckHelper` (cero secretos en cliente).
+- **Orden de implementación**:
+  1. Constantes centrales de marca/tenant (`FrioYa`, `frioya-baq`, `frioya.ai.studio`), `domainRouting` y `firebase.multisite.json`.
+  2. Capa Zero-Trust (`middleware/auth`, `strictAuthPolicy`, `firestore.rules`, `storage.rules`, `/api/admin/staff`).
+  3. Shell `admin` (`AdminShell`, `adminNavConfig`, `ContextListPanel`, `AdminRouteGuard`).
+  4. Módulos operativos Q-Commerce (`Home`, `Orders/KDS`, `Dispatch/Riders`, `Inventory/Dark Stores`, `Kardex/Retornables`, `Visual`, `CRM`, `Support`, `Analytics`).
+  5. Sistema `panel` (`PanelControlHub`, `PanelAuthGate`, `PanelPriorityBoard`, `PermissionsTab`, `VersionControlTab`, `ServerDiagnosticsTab`).
+  6. Pruebas unitarias, `tsc --noEmit` y build limpio (`npm run build`).

@@ -1,0 +1,320 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'ca.rosania.cto@firsan.co' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints (synchronized with firebase-blueprint.json) ---
+    function isValidProduct(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.presentation is string && data.presentation.size() >= 1 && data.presentation.size() <= 80 &&
+        data.category in ['cervezas', 'retornables', 'licores', 'combos', 'hielo_snacks'] &&
+        data.price is number && data.price >= 1000 && data.price <= 5000000 &&
+        data.description is string && data.description.size() <= 400 &&
+        data.image is string && data.image.size() >= 1 && data.image.size() <= 500 &&
+        data.isCold is bool &&
+        (!('coldTemp' in data) || (data.coldTemp is string && data.coldTemp.size() <= 20)) &&
+        data.isReturnable is bool &&
+        data.returnableDiscount is number && data.returnableDiscount >= 0 && data.returnableDiscount <= 500000 &&
+        data.emptyBottlesPerUnit is number && data.emptyBottlesPerUnit >= 0 && data.emptyBottlesPerUnit <= 100 &&
+        data.inStock is bool &&
+        (!('isStar' in data) || data.isStar is bool) &&
+        (!('lowStockUnits' in data) || (data.lowStockUnits is number && data.lowStockUnits >= 0 && data.lowStockUnits <= 10000)) &&
+        (!('crossSell' in data) || data.crossSell is bool) &&
+        data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40 && data.sku.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasValidProductCreateKeys(data) {
+      return data.keys().hasAll([
+        'id', 'name', 'presentation', 'category', 'price', 'description',
+        'image', 'isCold', 'isReturnable', 'returnableDiscount',
+        'emptyBottlesPerUnit', 'inStock', 'sku', 'updatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'name', 'presentation', 'category', 'price', 'description',
+        'image', 'isCold', 'coldTemp', 'isReturnable', 'returnableDiscount',
+        'emptyBottlesPerUnit', 'inStock', 'isStar', 'lowStockUnits',
+        'crossSell', 'sku', 'updatedAt'
+      ]);
+    }
+
+    function isValidUserProfile(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        data.ageVerified is bool &&
+        data.selectedZoneId is string && data.selectedZoneId.size() >= 1 && data.selectedZoneId.size() <= 64 && data.selectedZoneId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        (!('activeOrderId' in data) || (data.activeOrderId is string && data.activeOrderId.size() <= 64 && data.activeOrderId.matches('^[a-zA-Z0-9_\\-]+$'))) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasValidUserProfileCreateKeys(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'ageVerified', 'selectedZoneId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'ageVerified', 'selectedZoneId', 'activeOrderId', 'createdAt', 'updatedAt']);
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == request.auth.uid &&
+        data.savedAddress is string && data.savedAddress.size() >= 3 && data.savedAddress.size() <= 200 &&
+        data.phone is string && data.phone.size() <= 25 &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasValidUserPrivateInfoCreateKeys(data) {
+      return data.keys().hasAll(['uid', 'savedAddress', 'phone', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'savedAddress', 'phone', 'updatedAt']);
+    }
+
+    function isValidCartItem(data) {
+      return data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 64 && data.productId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 99 &&
+        data.withReturnable is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasValidCartItemCreateKeys(data) {
+      return data.keys().hasAll(['productId', 'quantity', 'withReturnable', 'updatedAt']) &&
+        data.keys().hasOnly(['productId', 'quantity', 'withReturnable', 'updatedAt']);
+    }
+
+    function isValidOrder(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 64 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100 &&
+        data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 25 &&
+        data.zoneId is string && data.zoneId.size() >= 1 && data.zoneId.size() <= 64 && data.zoneId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.zoneName is string && data.zoneName.size() >= 1 && data.zoneName.size() <= 80 &&
+        data.address is string && data.address.size() >= 5 && data.address.size() <= 200 &&
+        data.reference is string && data.reference.size() <= 200 &&
+        data.paymentMethod in ['en_linea', 'contraentrega_efectivo', 'contraentrega_datafono'] &&
+        (!('changeFor' in data) || (data.changeFor is number && data.changeFor >= 0 && data.changeFor <= 10000000)) &&
+        data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 50000000 &&
+        data.returnableSavings is number && data.returnableSavings >= 0 && data.returnableSavings <= 10000000 &&
+        data.emptyBottlesTotal is number && data.emptyBottlesTotal >= 0 && data.emptyBottlesTotal <= 1000 &&
+        data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 50000 &&
+        data.total is number && data.total >= 0 && data.total <= 50050000 &&
+        data.total == data.subtotal + data.deliveryFee &&
+        data.etaLabel is string && data.etaLabel.size() >= 1 && data.etaLabel.size() <= 40 &&
+        data.estimatedMinutes is number && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 180 &&
+        data.status in ['recibido', 'alistando', 'en_camino', 'entregado'] &&
+        data.pointOfSale is string && data.pointOfSale.size() >= 1 && data.pointOfSale.size() <= 80 &&
+        data.courierName is string && data.courierName.size() >= 1 && data.courierName.size() <= 80 &&
+        data.createdAt is timestamp &&
+        data.statusUpdatedAt is timestamp;
+    }
+
+    function hasValidOrderCreateKeys(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'customerName', 'phone', 'zoneId', 'zoneName',
+        'address', 'reference', 'paymentMethod', 'subtotal',
+        'returnableSavings', 'emptyBottlesTotal', 'deliveryFee', 'total',
+        'etaLabel', 'estimatedMinutes', 'status', 'pointOfSale',
+        'courierName', 'createdAt', 'statusUpdatedAt'
+      ]) && data.keys().hasOnly([
+        'id', 'ownerId', 'customerName', 'phone', 'zoneId', 'zoneName',
+        'address', 'reference', 'paymentMethod', 'changeFor', 'subtotal',
+        'returnableSavings', 'emptyBottlesTotal', 'deliveryFee', 'total',
+        'etaLabel', 'estimatedMinutes', 'status', 'pointOfSale',
+        'courierName', 'createdAt', 'statusUpdatedAt'
+      ]);
+    }
+
+    function isValidOrderItem(data) {
+      return data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 64 && data.productId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.presentation is string && data.presentation.size() >= 1 && data.presentation.size() <= 80 &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 99 &&
+        data.unitPrice is number && data.unitPrice >= 0 && data.unitPrice <= 5000000 &&
+        data.withReturnable is bool &&
+        data.emptyBottles is number && data.emptyBottles >= 0 && data.emptyBottles <= 1000;
+    }
+
+    function hasValidOrderItemCreateKeys(data) {
+      return data.keys().hasAll([
+        'productId', 'name', 'presentation', 'quantity',
+        'unitPrice', 'withReturnable', 'emptyBottles'
+      ]) && data.keys().hasOnly([
+        'productId', 'name', 'presentation', 'quantity',
+        'unitPrice', 'withReturnable', 'emptyBottles'
+      ]);
+    }
+
+    // --- Collection: /admins/{adminId} ---
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isOwner(adminId);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // --- Collection: /products/{productId} (Public non-PII catalog) ---
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if resource.data.inStock == true || isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(productId) &&
+        hasValidProductCreateKeys(incoming()) &&
+        isValidProduct(incoming()) &&
+        incoming().id == productId &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidProduct(incoming()) &&
+        isAdmin() &&
+        isValidId(productId) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['inStock', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['price', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'presentation', 'description', 'image', 'price', 'inStock', 'coldTemp', 'lowStockUnits', 'updatedAt'])
+        );
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // --- Collection: /users/{userId} (Non-PII profile) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        hasValidUserProfileCreateKeys(incoming()) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidUserProfile(incoming()) &&
+        isVerifiedUser() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['ageVerified', 'selectedZoneId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['activeOrderId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // Subcollection: /users/{userId}/private/info (PII isolated)
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) && isValidId(docId) && docId == 'info' &&
+          isOwner(userId) &&
+          hasValidUserPrivateInfoCreateKeys(incoming()) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidUserPrivateInfo(incoming()) &&
+          isVerifiedUser() &&
+          isValidId(userId) && isValidId(docId) && docId == 'info' &&
+          isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['savedAddress', 'phone', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Subcollection: /users/{userId}/cart/{cartItemId}
+      match /cart/{cartItemId} {
+        allow get: if isValidId(userId) && isValidId(cartItemId) && isOwner(userId);
+        allow list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isVerifiedUser() &&
+          isValidId(userId) && isValidId(cartItemId) &&
+          isOwner(userId) &&
+          hasValidCartItemCreateKeys(incoming()) &&
+          isValidCartItem(incoming()) &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          exists(/databases/$(database)/documents/products/$(incoming().productId));
+        allow update: if isValidCartItem(incoming()) &&
+          isVerifiedUser() &&
+          isValidId(userId) && isValidId(cartItemId) &&
+          isOwner(userId) &&
+          incoming().productId == existing().productId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'withReturnable', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(cartItemId) && isOwner(userId);
+      }
+    }
+
+    // --- Collection: /orders/{orderId} (Owner & Admin isolated PII) ---
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        hasValidOrderCreateKeys(incoming()) &&
+        isValidOrder(incoming()) &&
+        incoming().id == orderId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'recibido' &&
+        incoming().createdAt == request.time &&
+        incoming().statusUpdatedAt == request.time;
+      allow update: if isValidOrder(incoming()) &&
+        isVerifiedUser() &&
+        isValidId(orderId) &&
+        isAdmin() &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().statusUpdatedAt == request.time &&
+        (
+          (existing().status != 'entregado' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'statusUpdatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'courierName', 'statusUpdatedAt'])
+        );
+      allow delete: if false;
+
+      // Subcollection: /orders/{orderId}/items/{itemId}
+      match /items/{itemId} {
+        allow get: if isValidId(orderId) && isValidId(itemId) && isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/orders/$(orderId)).data.ownerId == request.auth.uid
+        );
+        allow list: if isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/orders/$(orderId)).data.ownerId == request.auth.uid
+        );
+        allow create: if isVerifiedUser() &&
+          isValidId(orderId) && isValidId(itemId) &&
+          hasValidOrderItemCreateKeys(incoming()) &&
+          isValidOrderItem(incoming()) &&
+          exists(/databases/$(database)/documents/products/$(incoming().productId)) &&
+          getAfter(/databases/$(database)/documents/orders/$(orderId)).data.ownerId == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+  }
+}

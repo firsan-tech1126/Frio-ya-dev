@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CloudUpload,
+  LogOut,
   MapPin,
   Package,
   RefreshCw,
@@ -23,6 +25,9 @@ interface StoreAdminPanelProps {
   onUpdateProductPrice: (productId: string, nextPrice: number) => void;
   onInspectOrderInClient: (orderId: string) => void;
   onResetDemo: () => void;
+  onSeedCatalog?: () => Promise<void>;
+  adminEmail?: string | null;
+  onSignOut?: () => Promise<void>;
 }
 
 type AdminTab = 'pedidos' | 'inventario';
@@ -36,10 +41,14 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
   onUpdateProductPrice,
   onInspectOrderInClient,
   onResetDemo,
+  onSeedCatalog,
+  adminEmail,
+  onSignOut,
 }) => {
   const [tab, setTab] = useState<AdminTab>('pedidos');
   const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
 
   const activeOrdersCount = orders.filter((o) => o.status !== 'entregado').length;
   const totalRevenue = orders.reduce((sum, o) => sum + o.total, 0);
@@ -108,6 +117,21 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             </button>
           </div>
 
+          {onSeedCatalog && (
+            <button
+              type="button"
+              disabled={syncingCatalog}
+              onClick={() => {
+                setSyncingCatalog(true);
+                void onSeedCatalog().finally(() => setSyncingCatalog(false));
+              }}
+              className="glass-surface inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-[#30e9d4]/30 px-3.5 text-xs font-semibold text-[#30e9d4] hover:border-[#30e9d4]/60 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+            >
+              <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{syncingCatalog ? 'Sincronizando...' : 'Sincronizar Firestore'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onResetDemo}
@@ -116,6 +140,18 @@ export const StoreAdminPanel: React.FC<StoreAdminPanelProps> = ({
             <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Restablecer demo</span>
           </button>
+
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={() => void onSignOut()}
+              title={adminEmail ? `Sesión: ${adminEmail}` : 'Cerrar sesión'}
+              className="glass-surface inline-flex min-h-[44px] items-center gap-2 rounded-xl px-3.5 text-xs font-semibold text-[#a0a0a7] hover:text-white hover:border-white/25 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Salir</span>
+            </button>
+          )}
         </div>
       </div>
 

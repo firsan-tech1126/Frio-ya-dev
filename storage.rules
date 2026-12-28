@@ -1,0 +1,52 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isTenantAdmin() {
+      return isVerified() &&
+        request.auth.token.tenantId == 'frioya-baq' &&
+        request.auth.token.role == 'admin';
+    }
+
+    function isAllowedReceiptMime() {
+      return request.resource.contentType in [
+        'image/webp',
+        'image/png',
+        'image/jpeg',
+        'application/pdf'
+      ];
+    }
+
+    // Private tenant-isolated order receipts & support evidence (<= 5 MB)
+    match /r/frioya-baq/{ownerUid}/{orderId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == ownerUid || isTenantAdmin());
+      allow write: if isVerified() &&
+        request.auth.uid == ownerUid &&
+        fileName.matches('^[a-fA-F0-9]{64}\\.(webp|png|jpg|jpeg|pdf)$') &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        isAllowedReceiptMime();
+    }
+
+    // Public catalog assets isolated under FrioYa tenant prefix
+    match /p/frioya-baq/{allAssets=**} {
+      allow read: if true;
+      allow write: if isTenantAdmin() &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        isAllowedReceiptMime();
+    }
+  }
+}

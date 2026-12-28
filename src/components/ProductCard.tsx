@@ -34,10 +34,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({
     (item) =>
       item.productId === product.id && item.withReturnable === effectiveReturnable
   );
+  const otherVariantQty =
+    cartItems.find(
+      (item) =>
+        item.productId === product.id && item.withReturnable !== effectiveReturnable
+    )?.quantity ?? 0;
   const qtyInCart = matchingCartItem?.quantity ?? 0;
 
   const handleIncrement = () => {
-    if (STATIC_PREVIEW_MODE || !product.inStock) return;
+    if (STATIC_PREVIEW_MODE || !product.inStock || qtyInCart >= 99) return;
     if (qtyInCart === 0) {
       onAdd(product.id, effectiveReturnable);
     } else {
@@ -154,6 +159,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({
               <span>{withReturnable ? 'Con retornable' : 'Sin retornable'}</span>
             </button>
           )}
+          {product.isReturnable && otherVariantQty > 0 && (
+            <span className="ml-2 inline-block text-[10px] font-semibold text-[#30e9d4]/90 tabular-nums">
+              +{otherVariantQty} {withReturnable ? 'sin ret.' : 'con ret.'}
+            </span>
+          )}
         </div>
 
         {/* Price + Circular Stepper (- [0] +) */}
@@ -206,14 +216,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({
 
               <button
                 type="button"
-                aria-disabled={STATIC_PREVIEW_MODE || undefined}
+                disabled={!STATIC_PREVIEW_MODE && qtyInCart >= 99}
+                aria-disabled={STATIC_PREVIEW_MODE || qtyInCart >= 99 || undefined}
                 tabIndex={STATIC_PREVIEW_MODE ? -1 : undefined}
                 aria-label={`Agregar una unidad de ${product.name}`}
                 onClick={handleIncrement}
                 className={`flex h-9 w-9 items-center justify-center rounded-full border border-[#ff8f42] bg-[#ff6800]/15 text-[#ff8f42] transition-all shadow-[0_0_12px_rgba(255,104,0,0.22)] ${
                   STATIC_PREVIEW_MODE
                     ? 'cursor-default'
-                    : 'hover:bg-[#ff6800] hover:text-[#0f0f10] active:scale-90 cursor-pointer'
+                    : 'hover:bg-[#ff6800] hover:text-[#0f0f10] disabled:opacity-40 disabled:cursor-not-allowed active:scale-90 cursor-pointer'
                 }`}
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />

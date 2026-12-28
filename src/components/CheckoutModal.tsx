@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Banknote, CreditCard, MapPin, RotateCcw, Smartphone, X } from 'lucide-react';
 import { PAYMENT_METHOD_LABELS } from '../data/catalog';
 import type { CreateOrderPayload } from '../hooks/useStoreState';
@@ -65,6 +65,19 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('en_linea');
   const [changeFor, setChangeFor] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setAddress(initialAddress);
+    setError(null);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, initialAddress, onClose]);
 
   if (!isOpen) return null;
 

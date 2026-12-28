@@ -6,4 +6,4 @@
  * false -> Reactiva toda la interactividad completa de FrioYa (carrito, pedidos,
  *          modales, filtros, compartir, Panel Tienda y FrioBot).
  */
-export const STATIC_PREVIEW_MODE = true;
+export const STATIC_PREVIEW_MODE = false;

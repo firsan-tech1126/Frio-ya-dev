@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { AdminAccessModal } from './components/AdminAccessModal';
 import { AgeGateModal } from './components/AgeGateModal';
 import { CartDrawer } from './components/CartDrawer';
 import { CheckoutModal } from './components/CheckoutModal';
@@ -8,17 +9,32 @@ import { Header } from './components/Header';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrderTrackingView } from './components/OrderTrackingView';
 import { SplashLoader } from './components/SplashLoader';
-import { StoreAdminPanel } from './components/StoreAdminPanel';
 import { ToastBanner } from './components/ToastBanner';
 import { ViewModeSwitcher } from './components/ViewModeSwitcher';
 import { ZoneModal } from './components/ZoneModal';
+import { AdminDashboard } from './components/admin/AdminDashboard';
+import { PanelControlHub, type PanelSectionId } from './components/panel/PanelControlHub';
 import { STATIC_PREVIEW_MODE } from './config/appMode';
+import { useFirebase } from './contexts/FirebaseContext';
 import { useStoreState, type CreateOrderPayload } from './hooks/useStoreState';
 import type { CustomerTab, ViewMode } from './types/store';
+import {
+  getAdminBaseUrl,
+  getPanelSectionFromHash,
+  isPreviewHostname,
+  redirectIfAppSubdomain,
+  resolveAppViewFromHash,
+  type AppSurface,
+} from './utils/domainRouting';
 
 export default function App() {
+  const { isAdmin } = useFirebase();
   const store = useStoreState();
 
+  const [surface, setSurface] = useState<AppSurface>(() => resolveAppViewFromHash());
+  const [panelSection, setPanelSection] = useState<PanelSectionId>(() =>
+    getPanelSectionFromHash()
+  );
   const [showSplash, setShowSplash] = useState(true);
   const [viewMode, setViewMode] = useState<ViewMode>('cliente');
   const [customerTab, setCustomerTab] = useState<CustomerTab>('inicio');
@@ -26,6 +42,62 @@ export default function App() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [isZoneModalOpen, setIsZoneModalOpen] = useState(false);
+  const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      const redirect = redirectIfAppSubdomain(window.location.hostname, window.location.hash);
+      if (redirect) {
+        window.location.replace(redirect);
+        return;
+      }
+      const nextSurface = resolveAppViewFromHash(window.location.hash, window.location.hostname);
+      setSurface(nextSurface);
+      if (nextSurface === 'panel') {
+        setPanelSection(getPanelSectionFromHash(window.location.hash));
+      }
+      if (nextSurface === 'storefront') {
+        document.documentElement.classList.add('dark');
+      }
+    };
+
+    syncRoute();
+    window.addEventListener('hashchange', syncRoute);
+    return () => window.removeEventListener('hashchange', syncRoute);
+  }, []);
+
+  const openStorefront = () => {
+    if (isPreviewHostname() || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      window.location.hash = '';
+      setSurface('storefront');
+      setViewMode('cliente');
+      setCustomerTab('inicio');
+      document.documentElement.classList.add('dark');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    window.location.hash = '';
+    setSurface('storefront');
+    setViewMode('cliente');
+    setCustomerTab('inicio');
+  };
+
+  const openAdminSurface = () => {
+    if (isPreviewHostname() || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      window.location.hash = '#admin';
+      setSurface('admin');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      return;
+    }
+    window.location.assign(getAdminBaseUrl());
+  };
+
+  const openPanelSurface = (section: PanelSectionId) => {
+    setPanelSection(section);
+    window.location.hash = `#panel/${section}`;
+    setSurface('panel');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
 
   const handleConfirmOrder = (payload: CreateOrderPayload) => {
     if (STATIC_PREVIEW_MODE) return;
@@ -42,7 +114,7 @@ export default function App() {
   const handleInspectOrderInClient = (orderId: string) => {
     if (STATIC_PREVIEW_MODE) return;
     store.setActiveOrderId(orderId);
-    setViewMode('cliente');
+    openStorefront();
     setCustomerTab('pedidos');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -55,12 +127,54 @@ export default function App() {
 
   const handleChangeViewMode = (mode: ViewMode) => {
     if (STATIC_PREVIEW_MODE) return;
+    if (mode === 'tienda') {
+      if (!isAdmin) {
+        setIsAdminModalOpen(true);
+        return;
+      }
+      openAdminSurface();
+      return;
+    }
     setViewMode(mode);
     if (mode === 'cliente') {
       setCustomerTab('inicio');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  if (surface === 'panel') {
+    return (
+      <>
+        <PanelControlHub
+          initialSection={panelSection}
+          onBackToAdmin={openAdminSurface}
+          onBackToStore={openStorefront}
+        />
+        {!STATIC_PREVIEW_MODE && <OfflineIndicator />}
+      </>
+    );
+  }
+
+  if (surface === 'admin') {
+    return (
+      <>
+        <ToastBanner toast={store.toast} />
+        <AdminDashboard
+          orders={store.orders}
+          products={store.products}
+          avgDeliveryMinutes={store.avgDeliveryMinutes}
+          onUpdateOrderStatus={store.updateOrderStatus}
+          onToggleProductStock={store.toggleProductStock}
+          onUpdateProductPrice={store.updateProductPrice}
+          onInspectOrderInClient={handleInspectOrderInClient}
+          onSeedCatalog={isAdmin ? store.seedCatalog : undefined}
+          onOpenPanel={openPanelSurface}
+          onBackToStore={openStorefront}
+        />
+        {!STATIC_PREVIEW_MODE && <OfflineIndicator />}
+      </>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#0f0f10] text-[#f4f4f5]">
@@ -79,18 +193,7 @@ export default function App() {
       {!STATIC_PREVIEW_MODE && <ToastBanner toast={store.toast} />}
 
       <main>
-        {activeViewMode === 'tienda' ? (
-          <StoreAdminPanel
-            orders={store.orders}
-            products={store.products}
-            avgDeliveryMinutes={store.avgDeliveryMinutes}
-            onUpdateOrderStatus={store.updateOrderStatus}
-            onToggleProductStock={store.toggleProductStock}
-            onUpdateProductPrice={store.updateProductPrice}
-            onInspectOrderInClient={handleInspectOrderInClient}
-            onResetDemo={store.resetDemo}
-          />
-        ) : activeCustomerTab === 'pedidos' ? (
+        {activeCustomerTab === 'pedidos' ? (
           <OrderTrackingView
             orders={store.orders}
             activeOrder={store.activeOrder}
@@ -99,10 +202,7 @@ export default function App() {
               setCustomerTab('inicio');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            onOpenAdminPanel={() => {
-              setViewMode('tienda');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
+            onOpenAdminPanel={() => handleChangeViewMode('tienda')}
           />
         ) : (
           <CustomerView
@@ -146,7 +246,7 @@ export default function App() {
         )}
       </main>
 
-      {(activeViewMode === 'tienda' || activeCustomerTab === 'pedidos') && (
+      {activeCustomerTab === 'pedidos' && (
         <footer className="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mt-10 border-t border-white/10 pt-6 pb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-[#a0a0a7]">
           <div>
             <span className="font-extrabold text-[#f4f4f5]">
@@ -189,6 +289,15 @@ export default function App() {
             />
           )}
 
+          <AdminAccessModal
+            isOpen={isAdminModalOpen}
+            onClose={() => setIsAdminModalOpen(false)}
+            onAuthorized={() => {
+              setIsAdminModalOpen(false);
+              openAdminSurface();
+            }}
+          />
+
           <CartDrawer
             isOpen={isCartOpen}
             onClose={() => setIsCartOpen(false)}
@@ -225,11 +334,11 @@ export default function App() {
             onConfirmOrder={handleConfirmOrder}
           />
 
-          {activeViewMode === 'cliente' &&
-            !isCartOpen &&
+          {!isCartOpen &&
             !isCheckoutOpen &&
             !isAgeModalOpen &&
-            !isZoneModalOpen && (
+            !isZoneModalOpen &&
+            !isAdminModalOpen && (
               <FrioBotWidget
                 context={{
                   products: store.products,
